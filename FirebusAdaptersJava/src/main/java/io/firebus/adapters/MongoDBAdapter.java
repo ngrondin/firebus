@@ -344,9 +344,19 @@ public class MongoDBAdapter extends Adapter  implements ServiceProvider, StreamP
 					Number interval = null;
 					Object source = null;
 					if(tuple.get(i) instanceof DataMap) {
-						key = tuple.getObject(i).getString("attribute");
-						interval = tuple.getObject(i).getNumber("interval").longValue();
-						source = new DataMap("{$dateToString:{date:{$toDate:{$subtract:[{$toLong:{$toDate:\"$" + key + "\"}},{$mod:[{$toLong:{$toDate:\"$" + key + "\"}}," + interval.toString() + "]}]}}}}");
+						DataMap tupleItem = tuple.getObject(i);
+						key = tupleItem.getString("attribute");
+						if(tupleItem.containsKey("dateformat")) {
+							DataMap dateToString = new DataMap();
+							dateToString.put("date", new DataMap("$toDate", "$" + key));
+							dateToString.put("format", tupleItem.getString("dateformat"));
+							if(tupleItem.getString("timezone") != null)
+								dateToString.put("timezone", tupleItem.getString("timezone"));
+							source = new DataMap("$dateToString", dateToString);
+						} else {
+							interval = tupleItem.getNumber("interval").longValue();
+							source = new DataMap("{$dateToString:{date:{$toDate:{$subtract:[{$toLong:{$toDate:\"$" + key + "\"}},{$mod:[{$toLong:{$toDate:\"$" + key + "\"}}," + interval.toString() + "]}]}}}}");
+						}
 					} else {
 						key = tuple.getString(i);
 						source = "$" + key;
