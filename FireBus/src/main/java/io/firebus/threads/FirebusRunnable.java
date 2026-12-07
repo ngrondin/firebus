@@ -12,7 +12,7 @@ public class FirebusRunnable {
 	public long poped;
 	public long started;
 	public long longExecWarningTime;
-	public long expiry;
+	public long timeout;
 	public DataMap logData;
 	
 	public FirebusRunnable(Runnable r, String fn, long feid, long to, long wt, DataMap ld) {
@@ -21,7 +21,7 @@ public class FirebusRunnable {
 		functionExecutionId = feid;
 		created = System.currentTimeMillis();
 		longExecWarningTime = wt;
-		expiry = created + to;
+		timeout = to;
 		logData = ld;
 	}
 }
