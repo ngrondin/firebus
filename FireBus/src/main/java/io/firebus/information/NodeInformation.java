@@ -1,9 +1,9 @@
 package io.firebus.information;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.firebus.Address;
 import io.firebus.data.DataList;
@@ -15,14 +15,18 @@ public class NodeInformation
 	protected int nodeId;
 	protected ArrayList<Address> addresses;
 	protected ArrayList<Integer> repeaters;
-	protected HashMap<String, FunctionInformation> functions;
+	protected ConcurrentHashMap<String, FunctionInformation> functions;
 	protected long lastSentDiscovery;
 	protected long lastUpdated;
 	protected int rating;
+	protected final long created;
+	protected volatile long lastSeen;
 
 	public NodeInformation(int ni)
 	{
 		nodeId = ni;
+		created = System.currentTimeMillis();
+		lastSeen = created;
 		initialise();
 	}
 
@@ -30,8 +34,23 @@ public class NodeInformation
 	{
 		addresses = new ArrayList<Address>();
 		repeaters = new ArrayList<Integer>();
-		functions = new HashMap<String, FunctionInformation>();
+		functions = new ConcurrentHashMap<String, FunctionInformation>();
 		rating = 100;
+	}
+	
+	public long getCreated()
+	{
+		return created;
+	}
+	
+	public long getLastSeen()
+	{
+		return lastSeen;
+	}
+	
+	public synchronized void touch()
+	{
+		lastSeen = System.currentTimeMillis();
 	}
 
 	public void setLastDiscoverySentTime(long t)
@@ -44,28 +63,29 @@ public class NodeInformation
 		lastUpdated = t;
 	}
 	
-	public void addAddress(Address a)
+	public synchronized void addAddress(Address a)
 	{
 		if(a != null  &&  !containsAddress(a))
 			addresses.add(a);
 	}
 	
-	public void removeAddress(Address a)
+	public synchronized void removeAddress(Address a)
 	{
 		if(containsAddress(a))
 			addresses.remove(a);
 	}
 	
-	public void addRepeater(int id)
+	public synchronized void addRepeater(int id)
 	{
 		if(!repeaters.contains(id))
 			repeaters.add(id);
+		touch();
 	}
 	
 	public void addFunctionInformation(String fn, FunctionInformation si)
 	{
-		if(!functions.containsKey(fn))
-			functions.put(fn, si);
+		if(si != null)
+			functions.putIfAbsent(fn, si);
 	}
 	
 	public int getFunctionCount()
@@ -85,17 +105,17 @@ public class NodeInformation
 		return nodeId;
 	}
 	
-	public int getAddressCount()
+	public synchronized int getAddressCount()
 	{
 		return addresses.size();
 	}
 	
-	public Address getAddress(int i)
+	public synchronized Address getAddress(int i)
 	{
 		return addresses.get(i);
 	}
 		
-	public boolean containsAddress(Address a)
+	public synchronized boolean containsAddress(Address a)
 	{
 		for(int i = 0; i < addresses.size(); i++)
 			if(addresses.get(i).equals(a))
@@ -113,12 +133,12 @@ public class NodeInformation
 		return lastUpdated;
 	}
 	
-	public int getRepeaterCount() 
+	public synchronized int getRepeaterCount() 
 	{
 		return repeaters.size();
 	}
 	
-	public int getRepeater(int i) 
+	public synchronized int getRepeater(int i) 
 	{
 		if(i < repeaters.size() && i >= 0) 
 			return repeaters.get(i);
@@ -126,7 +146,7 @@ public class NodeInformation
 			return 0;
 	}
 	
-	public int getRandomRepeater()
+	public synchronized int getRandomRepeater()
 	{
 		Random r = new Random();
 		if(repeaters.size() > 0)

@@ -1,5 +1,7 @@
 package io.firebus;
 
+import java.util.ArrayList;
+
 import io.firebus.data.DataMap;
 import io.firebus.exceptions.FunctionErrorException;
 import io.firebus.exceptions.FunctionTimeoutException;
@@ -8,8 +10,9 @@ import io.firebus.interfaces.StreamRequestor;
 import io.firebus.logging.Level;
 import io.firebus.logging.Logger;
 
-public class StreamRequest 
+public class StreamRequest
 {
+	protected static int perCandidateTimeout = 500; // Time to wait for a single provider to accept the stream before trying the next candidate
 	protected NodeCore nodeCore;
 	protected String streamName;
 	protected Payload requestPayload;
@@ -38,19 +41,29 @@ public class StreamRequest
 			StreamEndpoint streamEndpoint = null;
 			FunctionInformation lastRequestedFunction = null;
 			FunctionFinder functionFinder = new FunctionFinder(nodeCore, streamName);
+			int candidatesSeen = 0;
+			int unavailableCount = 0;
+			ArrayList<Integer> noResponseNodeIds = new ArrayList<Integer>();
 			while(streamEndpoint == null  &&  System.currentTimeMillis() < expiry)
 			{
-				functionInformation = functionFinder.findNext(); 
+				long remaining = expiry - System.currentTimeMillis();
+				functionFinder.setMaxWait(remaining);
+				functionInformation = functionFinder.findNext();
 				if(functionInformation != null)
 				{
-					if(functionInformation == lastRequestedFunction) 
-						try{ Thread.sleep(1000);} catch(Exception e) {}
-	
+					candidatesSeen++;
+					if(functionInformation == lastRequestedFunction)
+						try{ Thread.sleep(Math.min(1000, Math.max(0, expiry - System.currentTimeMillis())));} catch(Exception e) {}
+
 					lastRequestedFunction = functionInformation;
+					remaining = expiry - System.currentTimeMillis();
+					if(remaining <= 0)
+						break;
+					int wait = (int)Math.min(perCandidateTimeout, remaining);
 					if(Logger.isLevel(Level.FINER)) Logger.finer("fb.stream.request.send", new DataMap("node", functionInformation.getNodeId()));
 					Message reqMsg = new Message(functionInformation.getNodeId(), nodeCore.getNodeId(), Message.MSGTYPE_REQUESTSTREAM, streamName, requestPayload);
-					int correlation = nodeCore.getCorrelationManager().send(reqMsg, subTimeout);
-					Message respMsg = nodeCore.getCorrelationManager().waitForResponse(correlation, subTimeout);
+					int correlation = nodeCore.getCorrelationManager().send(reqMsg, wait);
+					Message respMsg = nodeCore.getCorrelationManager().waitForResponse(correlation, wait);
 					if(respMsg != null)
 					{
 						while(System.currentTimeMillis() < expiry)
@@ -67,8 +80,9 @@ public class StreamRequest
 							{
 								if(Logger.isLevel(Level.FINER)) Logger.finer("fb.stream.request.unavailable", new DataMap("stream", streamName, "node", functionInformation.getNodeId()));
 								functionInformation.wasUnavailable();
+								unavailableCount++;
 								break;
-							} 
+							}
 							else if(respMsg.getType() == Message.MSGTYPE_STREAMACCEPT)
 							{
 								Payload acceptPayload = respMsg.getPayload();
@@ -82,7 +96,7 @@ public class StreamRequest
 								functionInformation.wasSuccesful();
 								break;
 							}
-							
+
 							if(System.currentTimeMillis() > expiry)
 							{
 								if(Logger.isLevel(Level.FINER)) Logger.finer("fb.stream.request.timeout", new DataMap("stream", streamName, "node", functionInformation.getNodeId(), "corr", reqMsg.getCorrelation()));
@@ -95,17 +109,27 @@ public class StreamRequest
 					{
 						if(Logger.isLevel(Level.FINER)) Logger.finer("fb.stream.request.noresp", new DataMap("stream", streamName, "node", functionInformation.getNodeId(), "corr", reqMsg.getCorrelation()));
 						functionInformation.didNotRespond();
+						noResponseNodeIds.add(functionInformation.getNodeId());
 					}
-				}			
+				}
 			}
-			
+
 			if(streamEndpoint != null)
 				return streamEndpoint;
 			else
-				throw new FunctionTimeoutException("Stream " + streamName + " could not be found");
+				throw new FunctionTimeoutException(buildFailureMessage(candidatesSeen, unavailableCount, noResponseNodeIds));
 		} catch(InterruptedException e) {
 			throw new FunctionTimeoutException("Stream request for " + streamName + " was interrupted");
 		}
+	}
+
+	protected String buildFailureMessage(int candidatesSeen, int unavailableCount, ArrayList<Integer> noResponseNodeIds)
+	{
+		if(candidatesSeen == 0)
+			return "Stream " + streamName + " could not be found";
+		if(unavailableCount > 0)
+			return "Stream " + streamName + " is unavailable: " + unavailableCount + " attempt(s) rejected because provider(s) are at maximum concurrent executions";
+		return "Stream " + streamName + " request timed out waiting for provider node(s) " + noResponseNodeIds + " to respond within " + subTimeout + "ms";
 	}
 	
 }

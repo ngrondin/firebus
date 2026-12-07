@@ -29,7 +29,9 @@ public class Connection extends Thread
 	public static int STATE_FAILED = 4;
 	public static int STATE_CLOSING = 5;
 	public static int STATE_DEAD = 6;
-	
+
+	public static long SILENCE_LIMIT = 60000; // An active connection that carried traffic but is silent in both directions longer than this is presumed half-open
+
 	public static AtomicInteger nextId = new AtomicInteger();
 	
 	protected int state;
@@ -50,12 +52,12 @@ public class Connection extends Thread
 	protected Cipher decryptionCipher;
 	protected long initTime;
 	protected long timeMark;
-	protected long sentCount;
+	protected volatile long sentCount;
 	protected long sentBytes;
-	protected long sentLast;
-	protected long recvCount;
+	protected volatile long sentLast;
+	protected volatile long recvCount;
 	protected long recvBytes;
-	protected long recvLast;
+	protected volatile long recvLast;
 	protected int load;
 	protected Thread listenThread;
 	protected Thread sendThread;
@@ -143,10 +145,22 @@ public class Connection extends Thread
 	public boolean isHealthy()
 	{
 		if(state == STATE_FAILED || state == STATE_CLOSING || state == STATE_DEAD) return false;
-		long mark = System.currentTimeMillis() - 10000;
+		long now = System.currentTimeMillis();
+		long mark = now - 10000;
 		if(state == STATE_ACTIVE && queue.getDepth() > 2 && sentLast < mark) return false;
 		if((state == STATE_INITIALIZING || state == STATE_NEW) && initTime < mark) return false;
+		if(state == STATE_ACTIVE && (sentLast > initTime || recvLast > initTime) && sentLast < now - SILENCE_LIMIT && recvLast < now - SILENCE_LIMIT) return false;
 		return true;
+	}
+	
+	public long getSentCount()
+	{
+		return sentCount;
+	}
+	
+	public long getRecvCount()
+	{
+		return recvCount;
 	}
 	
 	public boolean isClosing()

@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.List;
 
 import io.firebus.information.ConsumerInformation;
 import io.firebus.information.FunctionInformation;
@@ -22,17 +23,22 @@ public class Directory
 		nodes = new ArrayList<NodeInformation>();
 	}
 	
-	public int getNodeCount()
+	public synchronized int getNodeCount()
 	{
 		return nodes.size();
 	}
 	
-	public NodeInformation getNode(int index)
+	public synchronized NodeInformation getNode(int index)
 	{
 		return nodes.get(index);
 	}
 	
-	public NodeInformation getNodeById(int id)
+	public synchronized List<NodeInformation> getNodes()
+	{
+		return new ArrayList<NodeInformation>(nodes);
+	}
+	
+	public synchronized NodeInformation getNodeById(int id)
 	{
 		if(id != 0)
 			for(int i = 0; i < nodes.size(); i++)
@@ -41,7 +47,7 @@ public class Directory
 		return null;
 	}
 	
-	public NodeInformation getNodeByAddress(Address a)
+	public synchronized NodeInformation getNodeByAddress(Address a)
 	{
 		for(int i = 0; i < nodes.size(); i++)
 			if(nodes.get(i).containsAddress(a))
@@ -83,7 +89,8 @@ public class Directory
 		{
 			Logger.info("fb.directory.addressdiscovered", new DataMap("node",nodeId, "address", address));
 			ni.addAddress(address);
-		}		
+		}
+		ni.touch();
 	}
 	
 	public synchronized void processNodeInformation(String ad)
@@ -103,6 +110,7 @@ public class Directory
 					nodes.add(ni);
 				}
 				ni.setLastUpdatedTime(System.currentTimeMillis());
+				//Note: 'd' lines are hearsay propagated from the sender's directory and do not count as the node being seen
 				if(parts[1].equals("a"))
 				{
 					Address a = new Address(parts[2], Integer.parseInt(parts[3]));
@@ -110,6 +118,7 @@ public class Directory
 					if(nodeByAddress != null && nodeByAddress != ni)
 						deleteNode(nodeByAddress);
 					ni.addAddress(a);
+					ni.touch();
 				}
 				else if(parts[1].equals("f"))
 				{
@@ -125,6 +134,7 @@ public class Directory
 							fi = new ConsumerInformation(ni, name);
 						ni.addFunctionInformation(name, fi);
 					}
+					ni.touch();
 				}
 			}
 		} 
@@ -138,6 +148,7 @@ public class Directory
 	public synchronized void processFunctionInformation(int nodeId, String functionName, byte[] payload)
 	{
 		NodeInformation ni = getOrCreateNodeInformation(nodeId);
+		ni.touch();
 		FunctionInformation fi = ni.getFunctionInformation(functionName);
 		if(fi == null)
 		{
@@ -156,9 +167,8 @@ public class Directory
 	public String getDirectoryStateString(int nodeId)
 	{
 		StringBuilder sb = new StringBuilder();
-		for(int i = 0; i < nodes.size(); i++)
+		for(NodeInformation ni: getNodes())
 		{
-			NodeInformation ni = nodes.get(i);
 			sb.append(nodeId + ",d," + ni.getNodeId() + ",\r\n");
 			for(int j = 0; j < ni.getAddressCount(); j++)
 			{
@@ -172,18 +182,19 @@ public class Directory
 	public String toString()
 	{
 		StringBuilder sb = new StringBuilder();
-		if(nodes.size() == 0)
+		List<NodeInformation> snapshot = getNodes();
+		if(snapshot.size() == 0)
 		{
 			sb.append("Directory Empty");
 		}
 		else
 		{
-			for(int i = 0; i < nodes.size(); i++)
+			for(int i = 0; i < snapshot.size(); i++)
 			{
 				if(i > 0)
 					sb.append("\r\n");
 				sb.append("---------Directory Entry--\r\n");
-				sb.append(nodes.get(i).toString());
+				sb.append(snapshot.get(i).toString());
 			}
 		}
 		return sb.toString();
@@ -192,7 +203,7 @@ public class Directory
 	public DataMap getStatus()
 	{
 		DataMap status = new DataMap();
-		for(NodeInformation ni: nodes) 
+		for(NodeInformation ni: getNodes()) 
 			status.put(String.valueOf(ni.getNodeId()), ni.getStatus());
 		return status;
 	}

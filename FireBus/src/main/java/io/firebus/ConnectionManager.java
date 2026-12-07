@@ -5,6 +5,7 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 
@@ -31,6 +32,8 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	protected int minimumConnectedNodeCount;
 	protected int maxConnectionLoad;
 	protected Random rnd;
+	protected long lastPruneCheck;
+	protected long staleNodeLimit = 300000; // Nodes with no address and no connection are pruned after being unseen for this long
 
 	
 	public ConnectionManager(NodeCore nc, int nid, String n, SecretKey k) throws IOException
@@ -79,7 +82,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 		}
 	}
 	
-	public boolean hasConnectionForAddress(Address a)
+	public synchronized boolean hasConnectionForAddress(Address a)
 	{
 		for(Connection connection: connections)
 			if(connection.remoteAddressEquals(a))
@@ -87,7 +90,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 		return false;
 	}
 	
-	public boolean hasConnectionForNode(int nodeId) 
+	public synchronized boolean hasConnectionForNode(int nodeId) 
 	{
 		for(Connection connection: connections)
 			if(connection.getRemoteNodeId() == nodeId)
@@ -95,13 +98,18 @@ public class ConnectionManager extends Thread implements ConnectionListener
 		return false;
 	}
 	
-	public int getConnectedNodeCount()
+	public synchronized int getConnectedNodeCount()
 	{
 		ArrayList<Integer> connectedNodeIds = new ArrayList<Integer>();
 		for(Connection connection: connections)
 			if(!connectedNodeIds.contains(connection.getRemoteNodeId()))
 					connectedNodeIds.add(connection.getRemoteNodeId());
 		return connectedNodeIds.size();
+	}
+	
+	protected synchronized List<Connection> getConnections()
+	{
+		return new ArrayList<Connection>(connections);
 	}
 	
 	/******* Management Loop ************/
@@ -132,23 +140,32 @@ public class ConnectionManager extends Thread implements ConnectionListener
 				}
 				
 				int connectedNodeCount = getConnectedNodeCount();
-				for(int i = 0; i < nodeCore.getDirectory().getNodeCount()  &&  connectedNodeCount < minimumConnectedNodeCount; i++)
+				for(NodeInformation ni: nodeCore.getDirectory().getNodes())
 				{
-					NodeInformation ni = nodeCore.getDirectory().getNode(i);
+					if(connectedNodeCount >= minimumConnectedNodeCount)
+						break;
 					if(ni.getNodeId() != nodeId  &&  ni.getAddressCount() > 0 && !hasConnectionForNode(ni.getNodeId()))
 					{
-						Logger.finest("fb.connections.creating.minimum");		
+						Logger.finest("fb.connections.creating.minimum");
 						createConnection(ni.getAddress(0));
 						connectedNodeCount++;
 					}
 				}
-				
+
 				synchronized(this) {
+					closeDuplicateConnections();
 					for(Connection c : connections) {
 						if(!c.isHealthy() && !c.isClosing()) {
 							c.close();						
 						}
-					}					
+					}
+				}
+
+				long now = System.currentTimeMillis();
+				if(now - lastPruneCheck > 30000)
+				{
+					lastPruneCheck = now;
+					pruneStaleNodes();
 				}
 
 				sleep(500);
@@ -161,7 +178,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	}
 	
 	/********* Event Handlers **********/
-	
+
 	public synchronized void socketReceived(Socket socket, int port)
 	{
 		try
@@ -336,7 +353,45 @@ public class ConnectionManager extends Thread implements ConnectionListener
 			}
 		}
 	}
-	
+
+	protected void closeDuplicateConnections()
+	{
+		HashMap<Integer, Connection> bestByNode = new HashMap<Integer, Connection>();
+		for(Connection c: connections) {
+			int remoteId = c.getRemoteNodeId();
+			if(remoteId == 0)
+				continue;
+			Connection best = bestByNode.get(remoteId);
+			if(best == null)
+				bestByNode.put(remoteId, c);
+			else if(c.getSentCount() + c.getRecvCount() > best.getSentCount() + best.getRecvCount())
+				bestByNode.put(remoteId, c);
+		}
+		for(Connection c: connections) {
+			int remoteId = c.getRemoteNodeId();
+			if(remoteId != 0 && bestByNode.get(remoteId) != c && !c.isClosing() && !c.isDead()) {
+				Logger.info("fb.connections.dedup", new DataMap("conn", c.getId(), "node", remoteId));
+				c.close();
+			}
+		}
+	}
+
+	protected void pruneStaleNodes()
+	{
+		List<NodeInformation> nodes = nodeCore.getDirectory().getNodes();
+		long now = System.currentTimeMillis();
+		for(NodeInformation ni: nodes)
+		{
+			if(ni.getNodeId() != nodeId
+					&& ni.getAddressCount() == 0
+					&& !hasConnectionForNode(ni.getNodeId())
+					&& now - ni.getLastSeen() > staleNodeLimit)
+			{
+				Logger.info("fb.directory.prune", new DataMap("node", ni.getNodeId(), "functions", ni.getFunctionCount(), "age", now - ni.getCreated()));
+				nodeCore.getDirectory().deleteNode(ni);
+			}
+		}
+	}+
 	public void close()
 	{
 		try

@@ -15,6 +15,7 @@ public class FunctionFinder {
 	protected List<FunctionInformation> list;
 	protected int tryPointer;
 	protected int waitBeforeBroadcast = 0;
+	protected long maxWait = -1; // -1 means unlimited; requestors set this to the time remaining in their overall timeout
 	
 	public FunctionFinder(NodeCore nc, String n) 
 	{
@@ -23,36 +24,55 @@ public class FunctionFinder {
 		refreshList();
 	}
 	
+	public void setMaxWait(long ms)
+	{
+		maxWait = ms;
+	}
+	
 	protected void refreshList()
 	{
 		list = new ArrayList<FunctionInformation>();
 		tryPointer = 0;
-		int c = nodeCore.getDirectory().getNodeCount();
-		for(int i = 0; i < c; i++) {
-			NodeInformation ni = nodeCore.getDirectory().getNode(i);
+		List<FunctionInformation> unreachable = new ArrayList<FunctionInformation>();
+		for(NodeInformation ni: nodeCore.getDirectory().getNodes()) {
 			FunctionInformation fi = ni.getFunctionInformation(functionName);
 			if(fi != null) {
-				boolean inserted = false;
-				for(int j = 0; j < list.size(); j++) {
-					if(list.get(j).getCombinedRating() < fi.getCombinedRating()) {
-						list.add(j, fi);
-						inserted = true;
-						break;
-					}
-				}
-				if(!inserted)
-					list.add(fi);
+				boolean reachable = ni.getNodeId() == nodeCore.getNodeId()
+					|| ni.getAddressCount() > 0
+					|| nodeCore.getConnectionManager().hasConnectionForNode(ni.getNodeId());
+				if(reachable)
+					addToList(fi);
+				else
+					unreachable.add(fi); //No address and no connection; only usable as a last resort
 			}
 		}
+		if(list.isEmpty())
+			for(FunctionInformation fi: unreachable)
+				addToList(fi);
+	}
+	
+	protected void addToList(FunctionInformation fi)
+	{
+		for(int j = 0; j < list.size(); j++) {
+			if(list.get(j).getCombinedRating() < fi.getCombinedRating()) {
+				list.add(j, fi);
+				return;
+			}
+		}
+		list.add(fi);
 	}
 	
 	protected void findMore()
 	{
 		Logger.fine("fb.funcfinder.broadcasting");
-		try{ Thread.sleep(waitBeforeBroadcast);} catch(Exception e) {}
+		int effectiveWait = maxWait < 0 ? subTimeout : (int)Math.min(subTimeout, maxWait);
+		if(effectiveWait <= 0)
+			return;
+		if(waitBeforeBroadcast > 0)
+			try{ Thread.sleep(Math.min(waitBeforeBroadcast, effectiveWait));} catch(Exception e) {}
 		Message findMsg = new Message(0, nodeCore.getNodeId(), Message.MSGTYPE_GETFUNCTIONINFORMATION, functionName, null);
 		try {
-			nodeCore.getCorrelationManager().sendAndWait(findMsg, subTimeout);
+			nodeCore.getCorrelationManager().sendAndWait(findMsg, effectiveWait);
 		} catch (InterruptedException e) {}
 		waitBeforeBroadcast += 1000;
 		refreshList();
