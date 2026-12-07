@@ -62,7 +62,7 @@ public class FirebusThread extends Thread
 					logData = fbRunnable.logData;
 					lastStart = now;
 					lastCompletion = -1;
-					expiry = fbRunnable.expiry;
+					expiry = now + fbRunnable.timeout; // from the start of the run: time waiting in a busy queue must not count against it
 					longExecWarningTime = fbRunnable.longExecWarningTime;
 					if((now - fbRunnable.created) > 100) logLongWaitWarning(fbRunnable);
 					fbRunnable.runnable.run();
