@@ -391,7 +391,8 @@ public class ConnectionManager extends Thread implements ConnectionListener
 				nodeCore.getDirectory().deleteNode(ni);
 			}
 		}
-	}+
+	}
+	
 	public void close()
 	{
 		try
