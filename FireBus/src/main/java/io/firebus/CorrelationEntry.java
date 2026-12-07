@@ -24,6 +24,7 @@ public class CorrelationEntry {
 	protected long timeout;
 	protected long expiry;
 	protected boolean expired;
+	protected boolean delivering;
 	
 	public CorrelationEntry(NodeCore nc, int i, long to)
 	{
@@ -82,18 +83,32 @@ public class CorrelationEntry {
 	}
 	
 	
-	public void drainInboundQueue() 
+	/**
+	 * Hands the inbound messages to the listener one at a time, in sequence: only one run per entry is
+	 * queued at once, and it queues the run for the next message when it is done. Queuing one run per
+	 * message made every message of a busy stream take a pool thread that then waited on the listener's
+	 * lock, which could fill the whole pool, and the runs could take the lock out of order.
+	 */
+	public synchronized void drainInboundQueue() 
 	{
-		if(correlationListener != null) {
-			Message next = null;
-			while((next = popNext()) != null) {
-				final Message inboundMessage = next;
-				threadManager.enqueue(new Runnable() {
-					public void run() {
+		if(correlationListener != null && !delivering) 
+			deliverNext();
+	}
+	
+	private synchronized void deliverNext()
+	{
+		final Message inboundMessage = popNext();
+		delivering = inboundMessage != null;
+		if(inboundMessage != null) {
+			threadManager.enqueue(new Runnable() {
+				public void run() {
+					try {
 						correlationListener.correlatedResponseReceived(firstOutboundMessage, inboundMessage);
+					} finally {
+						deliverNext();
 					}
-				}, listenerFunctionName, -1);
-			}
+				}
+			}, listenerFunctionName, -1);
 		}
 	}
 	
