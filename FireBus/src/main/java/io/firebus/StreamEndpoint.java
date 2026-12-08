@@ -18,8 +18,8 @@ public class StreamEndpoint implements CorrelationListener {
 	protected Queue<Message> preActiveOutQueue;
 	protected Payload requestPayload;
 	protected Payload acceptPayload;
-	protected boolean active;
-	protected boolean closed;
+	protected volatile boolean active;
+	protected volatile boolean closed;
 	
 	protected StreamEndpoint(NodeCore nc, String sn, int lc, int rc, int rcs, int rni) {
 		nodeCore = nc;
@@ -58,7 +58,7 @@ public class StreamEndpoint implements CorrelationListener {
 		return closed;
 	}
 	
-	protected void activate() {
+	protected synchronized void activate() {
 		active = true;
 		while(preActiveOutQueue.getDepth() > 0) {
 			Message outMsg = preActiveOutQueue.pop();
@@ -76,7 +76,7 @@ public class StreamEndpoint implements CorrelationListener {
 		}
 	}
 		
-	private void _send(Message msg) {
+	private synchronized void _send(Message msg) {
 		if(active) {
 			msg.setCorrelation(remoteCorrelationId, remoteCorrelationSequence);
 			remoteCorrelationSequence++;
@@ -88,19 +88,19 @@ public class StreamEndpoint implements CorrelationListener {
 		}
 	}
 	
-	public void send(Payload payload) {
+	public synchronized void send(Payload payload) {
 		if(!closed) {
 			_send(new Message(remoteNodeId, nodeCore.getNodeId(), Message.MSGTYPE_STREAMDATA, streamName, payload));
 		}
 	}
 
-	public void close() {
+	public synchronized void close() {
 		if(!closed) {
 			_send(new Message(remoteNodeId, nodeCore.getNodeId(), Message.MSGTYPE_STREAMEND, streamName, null));
 		}
 	}
 	
-	public void error(FunctionErrorException error) {
+	public synchronized void error(FunctionErrorException error) {
 		if(!closed) {
 			Payload payload = new Payload(error.getMessage());
 			payload.metadata.put("errorcode", String.valueOf(error.getErrorCode()));
