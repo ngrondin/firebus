@@ -100,6 +100,7 @@ public class CorrelationEntry {
 		final Message inboundMessage = popNext();
 		delivering = inboundMessage != null;
 		if(inboundMessage != null) {
+			final DataMap logData = new DataMap("corr", id, "fn", listenerFunctionName);
 			threadManager.enqueue(new Runnable() {
 				public void run() {
 					try {
@@ -108,7 +109,7 @@ public class CorrelationEntry {
 						deliverNext();
 					}
 				}
-			}, listenerFunctionName, -1);
+			}, listenerFunctionName, logData);
 		}
 	}
 	
@@ -124,11 +125,12 @@ public class CorrelationEntry {
 			Logger.warning("fb.correntry.expired", logMap);
 			expired = true;
 			if(correlationListener != null) {
+				final DataMap logData = new DataMap("corr", id, "fn", listenerFunctionName);
 				threadManager.enqueue(new Runnable() {
 					public void run() {
 						correlationListener.correlationTimedout(firstOutboundMessage);
 					}
-				}, listenerFunctionName, -1);
+				}, listenerFunctionName, logData);
 			}
 			notifyAll();				
 		}

@@ -44,6 +44,11 @@ public class ThreadManager extends Thread
 			removeThread();
 	}
 	
+	public long getDefaultTimeout()
+	{
+		return defaultTimeout;
+	}
+	
 	public int getThreadCount()
 	{
 		return threads.size();
@@ -53,6 +58,16 @@ public class ThreadManager extends Thread
 	public int getQueueDepth()
 	{
 		return queue.getDepth();
+	}
+	
+	public void enqueue(Runnable runnable, String serviceName)
+	{
+		enqueue(runnable, serviceName, -1, defaultTimeout, defaultLongExecWarningTime, null);
+	}
+	
+	public void enqueue(Runnable runnable, String serviceName, DataMap logData)
+	{
+		enqueue(runnable, serviceName, -1, defaultTimeout, defaultLongExecWarningTime, logData);
 	}
 	
 	public void enqueue(Runnable runnable, String serviceName, long serviceExecutionId)

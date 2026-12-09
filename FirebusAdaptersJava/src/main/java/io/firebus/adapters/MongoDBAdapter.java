@@ -57,6 +57,7 @@ public class MongoDBAdapter extends Adapter  implements ServiceProvider, StreamP
 	protected long lastWriteOfQueryColumns;
 	protected JsonWriterSettings jsonWritterSettings;
 	protected int waitTimeout = 9000; 
+	protected int socketTimeout = 30000;
 	protected String databaseName;
 	protected String connectionString;
 	protected Random rnd = new Random(System.currentTimeMillis());
@@ -84,6 +85,9 @@ public class MongoDBAdapter extends Adapter  implements ServiceProvider, StreamP
 		if(config.containsKey("waittimeout")) {
 			waitTimeout = config.getNumber("waittimeout").intValue();
 		}
+		if(config.containsKey("sockettimeout")) {
+			socketTimeout = config.getNumber("sockettimeout").intValue();
+		}
 		connectMongo();
 	}
 
@@ -97,7 +101,12 @@ public class MongoDBAdapter extends Adapter  implements ServiceProvider, StreamP
 		MongoClientSettings settings = MongoClientSettings.builder()
 				.applyConnectionString(new ConnectionString(connectionString))
 				.applyToClusterSettings(builder -> builder.serverSelectionTimeout(waitTimeout, TimeUnit.MILLISECONDS))
-				.applyToSocketSettings(builder -> builder.connectTimeout(2000, TimeUnit.MILLISECONDS))
+				.applyToSocketSettings(builder -> builder
+						.connectTimeout(2000, TimeUnit.MILLISECONDS)
+						//Without a read timeout a stalled getMore blocks the calling (stream pool)
+						//thread forever: the interrupt at a task timeout cannot free a socket read,
+						//only this can. Same value as the S3 stream adapter.
+						.readTimeout(socketTimeout, TimeUnit.MILLISECONDS))
 				.build();
 		client = MongoClients.create(settings);
 		database = client.getDatabase(databaseName);

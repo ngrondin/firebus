@@ -56,12 +56,13 @@ public class ConsumerManager extends ExecutionManager {
 		for(FunctionEntry fe: consumers)
 		{
 			if(fe.getName().equals(name)) {
+				final DataMap logData = new DataMap("consumer", name);
 				nodeCore.getStreamThreads().enqueue(new Runnable() {
 					public void run() {
 						if(Logger.isLevel(Level.FINER)) Logger.finer("fb.consumer.executing", new DataMap("consumer", name));
 						((Consumer)fe.function).consume(inPayload);
 					}
-				}, fe.getName(), -1);
+				}, fe.getName(), logData);
 			}
 		}
 	}

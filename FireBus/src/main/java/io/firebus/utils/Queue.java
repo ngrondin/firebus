@@ -87,19 +87,6 @@ public class Queue<T>
 		return consumers;
 	}
 	
-	/*protected void grow() 
-	{
-		if(canGrow) 
-		{
-			Object[] newArray = new Object[items.length + increment];
-			for(int i = 0; i < items.length; i++)
-				newArray[i] = items[(tail + i) % items.length];
-			tail = 0;
-			head = items.length;
-			items = newArray;
-		}
-	}*/
-	
 	@SuppressWarnings("unchecked")
 	public synchronized T pop()
 	{
