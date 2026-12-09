@@ -121,6 +121,11 @@ public class Queue<T>
 		return item;
 	}
 	
+	public synchronized int getMaxDepth()
+	{
+		return maxDepth;
+	}
+	
 	public DataMap getStatus()
 	{
 		DataMap status = new DataMap();

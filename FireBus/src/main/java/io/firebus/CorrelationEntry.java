@@ -23,7 +23,7 @@ public class CorrelationEntry {
 	protected long start;
 	protected long timeout;
 	protected long expiry;
-	protected boolean expired;
+	protected volatile boolean expired;
 	protected boolean delivering;
 	
 	public CorrelationEntry(NodeCore nc, int i, long to)
@@ -97,19 +97,27 @@ public class CorrelationEntry {
 	
 	private synchronized void deliverNext()
 	{
-		final Message inboundMessage = popNext();
-		delivering = inboundMessage != null;
-		if(inboundMessage != null) {
-			final DataMap logData = new DataMap("corr", id, "fn", listenerFunctionName);
-			threadManager.enqueue(new Runnable() {
-				public void run() {
-					try {
-						correlationListener.correlatedResponseReceived(firstOutboundMessage, inboundMessage);
-					} finally {
-						deliverNext();
+		if(!expired) {
+			final Message inboundMessage = popNext();
+			delivering = inboundMessage != null;
+			if(inboundMessage != null) {
+				final DataMap logData = new DataMap("corr", id, "fn", listenerFunctionName);
+				threadManager.enqueue(new Runnable() {
+					public void run() {
+						try {
+							if(!expired) {
+								correlationListener.correlatedResponseReceived(firstOutboundMessage, inboundMessage);
+							} else {
+								if(Logger.isLevel(Level.FINE)) Logger.finer("fb.correntry.deliveryskipped", new DataMap("corr", id, "fn", listenerFunctionName));
+							}
+						} finally {
+							deliverNext();
+						}
 					}
-				}
-			}, listenerFunctionName, logData);
+				}, listenerFunctionName, logData);
+			} 
+		} else {
+			delivering = false;
 		}
 	}
 	

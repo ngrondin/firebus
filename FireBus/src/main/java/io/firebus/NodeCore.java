@@ -319,6 +319,11 @@ public class NodeCore
 		List<Statistics> list = new ArrayList<Statistics>();
 		list.addAll(serviceManager.getStatistics());
 		list.addAll(streamManager.getStatistics());
+		list.addAll(consumerManager.getStatistics());
+		list.addAll(messageThreads.getStatistics());
+		list.addAll(serviceThreads.getStatistics());
+		list.addAll(streamThreads.getStatistics());
+		list.addAll(adhocThreads.getStatistics());
 		return list;
 	}
 	

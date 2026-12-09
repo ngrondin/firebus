@@ -1,9 +1,11 @@
 package io.firebus.threads;
 
 import java.util.ArrayList;
+import java.util.List;
 
 import io.firebus.NodeCore;
 import io.firebus.data.DataMap;
+import io.firebus.information.Statistics;
 import io.firebus.utils.Queue;
 
 public class ThreadManager extends Thread
@@ -142,5 +144,13 @@ public class ThreadManager extends Thread
 		status.put("threadCount", threads.size());
 		status.put("queue", queue.getStatus());
 		return status;
+	}
+	
+	public List<Statistics> getStatistics()
+	{
+		List<Statistics> list = new ArrayList<Statistics>();
+		list.add(new Statistics("pool." + threadName, queue.getDepth(), queue.getMaxDepth(), maxThreadCount));
+		queue.resetStatus();
+		return list;
 	}
 }
