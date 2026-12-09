@@ -59,15 +59,16 @@ public class StreamDeliveryCancelTest
 				public void streamError(FunctionErrorException error) { }
 			});
 
-			//The first message takes the delivery task (and blocks it, holding the endpoint lock);
+			//The first message takes the delivery task (and blocks it in the handler);
 			//the rest queue in the entry's inbound map. Each push resets the entry's idle expiry.
 			for(int i = 0; i < MESSAGE_COUNT; i++)
 				endpoint.send(new Payload("next"));
 
 			//Wait past the idle expiry (500ms after the last push): the entry expires on the
-			//correlation manager thread. The expiry callback (close -> STREAMEND) cannot complete
-			//yet though: it needs the endpoint lock, which the blocked delivery task holds - the
-			//lock contention that made cleanup impossible during the Dec 8 incident.
+			//correlation manager thread. The expiry callback (close -> STREAMEND) runs on the
+			//dedicated cleanup pool, so it completes even while the delivery task is still
+			//blocked - the lock contention that made cleanup impossible during the Dec 8/9
+			//incidents is gone.
 			Thread.sleep(1500);
 
 			//Let the blocked delivery task finish. With the cancellation check the queued messages

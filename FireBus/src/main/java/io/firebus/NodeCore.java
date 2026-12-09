@@ -34,6 +34,7 @@ public class NodeCore
 	protected ThreadManager serviceThreads;
 	protected ThreadManager streamThreads;
 	protected ThreadManager adhocThreads;
+	protected ThreadManager cleanupThreads;
 	protected Cipher cipher;
 	protected HistoryQueue historyQueue;
 	
@@ -82,7 +83,8 @@ public class NodeCore
 			messageThreads = new ThreadManager(this, 10, 20, 10, "Mesg", 10000, 1000);
 			serviceThreads = new ThreadManager(this, 10, 20, 5, "Service", 70000, 10000);
 			streamThreads = new ThreadManager(this, 10, 20, 2, "Stream", 10000, 1000);
-			adhocThreads = new ThreadManager(this, 10, 20, 2, "adhoc", 70000, 10000);
+			adhocThreads = new ThreadManager(this, 10, 20, 2, "Adhoc", 70000, 10000);
+			cleanupThreads = new ThreadManager(this, 1, 4, 5, "Cleanup", 30000, 10000);
 			historyQueue = new HistoryQueue(256);
 			discoveryAgents = new ArrayList<DiscoveryAgent>();
 			discoveryAgents.add(new DefaultDiscoveryAgent(this));
@@ -102,6 +104,7 @@ public class NodeCore
 		serviceThreads.close();
 		streamThreads.close();
 		adhocThreads.close();
+		cleanupThreads.close();
 		for(DiscoveryAgent agent : discoveryAgents)
 			agent.close();
 		quit = true;
@@ -164,6 +167,11 @@ public class NodeCore
 	public ThreadManager getAdhocThreads() 
 	{
 		return adhocThreads;
+	}
+	
+	public ThreadManager getCleanupThreads() 
+	{
+		return cleanupThreads;
 	}
 	
 	public void setServiceThreadCount(int min, int max)
@@ -324,6 +332,7 @@ public class NodeCore
 		list.addAll(serviceThreads.getStatistics());
 		list.addAll(streamThreads.getStatistics());
 		list.addAll(adhocThreads.getStatistics());
+		list.addAll(cleanupThreads.getStatistics());
 		return list;
 	}
 	
@@ -343,6 +352,7 @@ public class NodeCore
 		threads.put("streams", streamThreads.getStatus());
 		threads.put("messaging", messageThreads.getStatus());
 		threads.put("adhoc", adhocThreads.getStatus());
+		threads.put("cleanup", cleanupThreads.getStatus());
 		status.put("threads", threads);
 		status.put("correlation", correlationManager.getStatus());
 		return status;

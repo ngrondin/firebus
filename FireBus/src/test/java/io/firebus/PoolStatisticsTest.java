@@ -12,7 +12,8 @@ import io.firebus.information.Statistics;
 public class PoolStatisticsTest
 {
 	protected static final String NETWORK = "firebustest_poolstats";
-	protected static final int MAX_THREADS = 20; // every pool is created with this ceiling
+	protected static final int MAX_THREADS = 20; // every work pool is created with this ceiling
+	protected static final int CLEANUP_MAX_THREADS = 4; // the cleanup pool is small and fixed
 
 	public static void main(String[] args) throws Exception
 	{
@@ -25,6 +26,12 @@ public class PoolStatisticsTest
 			checkHasPool(stats, "pool.Service");
 			checkHasPool(stats, "pool.Mesg");
 			checkHasPool(stats, "pool.adhoc");
+
+			//The cleanup pool (correlation expiry handling) must appear too: it is the pool
+			//that keeps stream cleanup possible when the stream pool is exhausted.
+			Statistics cleanup = find(stats, "pool.Cleanup");
+			check(cleanup != null, "pool.Cleanup missing from the heartbeat statistics: " + stats);
+			check(cleanup.limitCount == CLEANUP_MAX_THREADS, "pool.Cleanup should report the thread ceiling (" + CLEANUP_MAX_THREADS + "), got " + cleanup.limitCount);
 
 			//Fill the adhoc pool with more blocking tasks than it has threads: the backlog must
 			//show up as queue depth in the next report.

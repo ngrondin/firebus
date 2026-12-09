@@ -134,7 +134,7 @@ public class CorrelationEntry {
 			expired = true;
 			if(correlationListener != null) {
 				final DataMap logData = new DataMap("corr", id, "fn", listenerFunctionName);
-				threadManager.enqueue(new Runnable() {
+				nodeCore.getCleanupThreads().enqueue(new Runnable() {
 					public void run() {
 						correlationListener.correlationTimedout(firstOutboundMessage);
 					}

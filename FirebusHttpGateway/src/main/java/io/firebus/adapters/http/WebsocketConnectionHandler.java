@@ -9,6 +9,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -23,6 +26,17 @@ import io.firebus.exceptions.FunctionTimeoutException;
 import io.firebus.logging.Logger;
 
 public abstract class WebsocketConnectionHandler extends Thread implements HttpUpgradeHandler {
+	protected class Packet {
+		public byte[] bytes;
+		public int op;
+		public Packet(byte[] b, int o) {
+			bytes = b;
+			op = o;
+		}
+	}
+	protected static final int WRITE_QUEUE_CAPACITY = 64;
+	protected static final long WRITER_POLL_INTERVAL_MS = 100;
+	protected static final long WRITER_JOIN_TIMEOUT_MS = 500;
 	protected String id;
 	protected WebsocketHandler handler;
 	protected Map<String, String> parameters;
@@ -30,13 +44,15 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 	protected WebConnection connection;
 	protected InputStream is;
 	protected OutputStream os;
-	protected boolean active;
-	protected boolean destroyed;
+	protected volatile boolean active;
+	//protected volatile boolean destroyed;
+	protected AtomicBoolean destroyed = new AtomicBoolean(false);
+	protected ArrayBlockingQueue<Packet> writeQueue;
+	protected Thread writerThread;
 	
 	public WebsocketConnectionHandler() {
 		id = UUID.randomUUID().toString();
 		active = false;
-		destroyed = false;
 	}
 	
 	public void configure(WebsocketHandler wsh, HttpServletRequest req) throws ServletException, IOException {
@@ -68,31 +84,63 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 			is = connection.getInputStream();
 			os = connection.getOutputStream();
 			os.flush();
+			writeQueue = new ArrayBlockingQueue<Packet>(WRITE_QUEUE_CAPACITY);
+			active = true;
 			onOpen();
-			start();
+			if(active && !destroyed.get()) start();
 			Logger.fine("fb.http.ws.connhandler.created", new DataMap("id", id));
 		} catch(Exception e) {
 			Logger.severe("fb.http.ws.connhandler.creating", new DataMap("id", id), e);
 			active = false;
 			destroy();
-		} 
+		}
 	}
 	
+	public void run() {
+		startWriter();
+		if(active && !destroyed.get()) read();
+	}
+
 	public void destroy() {
-		if(!destroyed) {
-			destroyed = true;
-			active = false;
+		destroyInternal(true);
+	}
+	
+	protected void destroyInternal(boolean joinWriter) {
+	    if(!destroyed.compareAndSet(false, true))
+	        return;
+		active = false;
+		if(joinWriter && writerThread != null && writerThread != Thread.currentThread()) {
 			try {
-				onClose();
-				is.close();
-				os.close();
-				connection.close();
-				Logger.fine("fb.http.ws.connhandler.destroyed", new DataMap("id", id));
-			} catch(ClosedChannelException e) {
-				
-			} catch(Exception e) {
-				Logger.warning("fb.http.ws.connhandler.destroying", new DataMap("id", id), e);
+				writerThread.join(WRITER_JOIN_TIMEOUT_MS);
+			} catch(InterruptedException e) {
+				Thread.currentThread().interrupt();
 			}
+		}
+		closeResources();
+	}
+	
+	protected void closeResources() {
+		try {
+			if(os != null)
+				os.close();
+		} catch(ClosedChannelException e) {
+		} catch(Exception e) {
+			Logger.warning("fb.http.ws.connhandler.destroying.os", new DataMap("id", id), e);
+		}
+		try {
+			onClose();
+		} catch(Exception e) {
+			Logger.warning("fb.http.ws.connhandler.destroying", new DataMap("id", id), e);
+		}
+		try {
+			if(is != null)
+				is.close();
+			if(connection != null)
+				connection.close();
+			Logger.fine("fb.http.ws.connhandler.destroyed", new DataMap("id", id));
+		} catch(ClosedChannelException e) {
+		} catch(Exception e) {
+			Logger.warning("fb.http.ws.connhandler.destroying.close", new DataMap("id", id), e);
 		}
 	}
 	
@@ -100,7 +148,7 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 		return id;
 	}
 
-	public void run() {
+	private void read() {
 		int fp = 0;
 		int fin = 0;
 		int op = 0;
@@ -113,7 +161,6 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 		int runningLen = 0;
 		ByteBuffer frame = null;
 		int read = -1;
-		active = true;
 		try {
 			while(active) {
 				read = is.read();
@@ -205,33 +252,7 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 			destroy();
 		}
 	}
-	
-	private synchronized void send(byte[] msg, int op) {
-		if(active && os != null) {
-			long len = msg != null ? msg.length : 0;
-			int lenSize = (len <= 125 ? 0 : (len <= 65535 ? 2 : 8));
-			try {
-				os.write(0x80 | (op & 0x0f));
-				if(lenSize == 0) {
-					os.write((int)(0x7F & len));
-				} else if(lenSize == 2) {
-					os.write((int)(0x7F & 126));
-					os.write((int)((len >> 8) & 0xff));
-					os.write((int)(len & 0xff));
-				} else if(lenSize == 8) {
-					os.write(0x7F & 127);
-					for(int s = 56; s >= 0; s-=8) {
-						os.write((int)((len >> s) & 0xff));
-					}
-				}
-				os.write(msg, 0, (int)len);
-				os.flush();
-			} catch(Exception e) {
-				Logger.warning("fb.http.ws.send", new DataMap("id", id), e);
-				active = false;
-			}			
-		} 
-	}
+
 	
 	public void sendStringMessage(String msg)
 	{
@@ -242,7 +263,69 @@ public abstract class WebsocketConnectionHandler extends Thread implements HttpU
 	{
 		send(bytes, 2);
 	}
+	
+	private void send(byte[] msg, int op) {
+		if(active && os != null) {
+			if(!writeQueue.offer(new Packet(msg, op))) {
+				Logger.warning("fb.http.ws.sendoverflow", new DataMap("id", id, "queued", writeQueue.size()));
+				destroyInternal(false);
+			}
+		}
+	}
 
+	protected void startWriter() {
+		writerThread = new Thread("fbWsWriter") {
+			public void run() {
+				runWriter();
+			}
+		};
+		writerThread.setDaemon(true);
+		writerThread.start();
+	}
+	
+	protected void runWriter() {
+		try {
+			while(true) {
+				Packet packet = writeQueue.poll(WRITER_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+				if(packet != null) {
+					byte[] msg = packet.bytes;
+					int op = packet.op;
+					
+					long len = msg != null ? msg.length : 0;
+					int lenSize = (len <= 125 ? 0 : (len <= 65535 ? 2 : 8));
+					try {
+						os.write(0x80 | (op & 0x0f));
+						if(lenSize == 0) {
+							os.write((int)(0x7F & len));
+						} else if(lenSize == 2) {
+							os.write((int)(0x7F & 126));
+							os.write((int)((len >> 8) & 0xff));
+							os.write((int)(len & 0xff));
+						} else if(lenSize == 8) {
+							os.write(0x7F & 127);
+							for(int s = 56; s >= 0; s-=8) {
+								os.write((int)((len >> s) & 0xff));
+							}
+						}
+						if(msg != null)
+							os.write(msg, 0, (int)len);
+						os.flush();
+					} catch(Exception e) {
+						Logger.warning("fb.http.ws.send", new DataMap("id", id), e);
+						active = false;
+						destroyInternal(false); //Write failed: the connection is gone, tear it down
+						break;
+					}
+				} else if(!active) {
+					break; //Queue drained and the connection is no longer active
+				}
+			}
+		} catch(InterruptedException e) {
+		    Thread.currentThread().interrupt();
+		    if(!destroyed.get())
+		        destroyInternal(false);
+		}
+	}
 	
 	protected abstract void onOpen() throws FunctionErrorException, FunctionTimeoutException, ServletException, IOException;
 	protected abstract void onStringMessage(String msg) throws FunctionErrorException, FunctionTimeoutException;
