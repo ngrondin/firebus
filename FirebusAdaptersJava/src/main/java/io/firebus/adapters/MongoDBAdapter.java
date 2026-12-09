@@ -200,51 +200,42 @@ public class MongoDBAdapter extends Adapter  implements ServiceProvider, StreamP
 			Logger.finer("fb.adapter.monfo.request", request);
 			int chunkSize = request.containsKey("chunksize") ? request.getNumber("chunksize").intValue() : 50;
 			if(chunkSize <= 0) throw new FunctionErrorException("Stream chunk size cannot be 0");
-			new Thread() {
-				public void run() {
-					try {
-						MongoCursor<Document> iterator = null;
-						DataProcessor postProcessor = null;
-						if(request.containsKey("filter")) {
-							iterator = getFindIterable(request).iterator();
-						} else if(request.containsKey("tuple")) {
-							iterator = getAggregateIterable(request).iterator();
-							postProcessor = new AggregatePostProcessor(request.getList("tuple"));
-						} else {
-							throw new FunctionErrorException("Invalid request");
+			MongoCursor<Document> iterator = null;
+			DataProcessor postProcessor = null;
+			if(request.containsKey("filter")) {
+				iterator = getFindIterable(request).iterator();
+			} else if(request.containsKey("tuple")) {
+				iterator = getAggregateIterable(request).iterator();
+				postProcessor = new AggregatePostProcessor(request.getList("tuple"));
+			} else {
+				throw new FunctionErrorException("Invalid request");
+			}
+			final MongoCursor<Document> it = iterator;
+			final DataProcessor pp = postProcessor;
+			streamEndpoint.setHandler(new StreamHandler() {
+				public void receiveStreamData(Payload payload) {
+					if(payload.getString().equals("next")) {
+						try {
+							sendToStream(streamEndpoint, it, chunkSize, pp);
+						} catch(Exception e) {
+							streamEndpoint.error(new FunctionErrorException("Error sending stream", e));
+							Logger.severe("fb.adapter.mongo.stream", "Error sending stream", e);
 						}
-						final MongoCursor<Document> it = iterator;
-						final DataProcessor pp = postProcessor;
-						streamEndpoint.setHandler(new StreamHandler() {
-							public void receiveStreamData(Payload payload) {
-								if(payload.getString().equals("next")) {
-									try {
-										sendToStream(streamEndpoint, it, chunkSize, pp);
-									} catch(Exception e) {
-										streamEndpoint.error(new FunctionErrorException("Error sending stream", e));
-										Logger.severe("fb.adapter.mongo.stream", "Error sending stream", e);
-									}
-								} else { 
-									streamEndpoint.close();
-									Logger.warning("fb.adapter.mongo.stream.close", "Bad flow control");
-								}
-							}
-	
-							public void streamClosed() {
-								it.close();
-								long duration = System.currentTimeMillis() - start;
-								Logger.fine("fb.adapter.mongo.stream.close", new DataMap("ms", duration));
-							}
-	
-							public void streamError(FunctionErrorException error) { }
-						});
-						sendToStream(streamEndpoint, it, chunkSize, pp);
-					} catch(Exception e) {
-						streamEndpoint.error(new FunctionErrorException("Error querying for stream", e));
-						Logger.severe("fb.adapter.mongo.stream", "Error querying for stream", e);
+					} else { 
+						streamEndpoint.close();
+						Logger.warning("fb.adapter.mongo.stream.close", "Bad flow control");
 					}
 				}
-			}.start();
+
+				public void streamClosed() {
+					it.close();
+					long duration = System.currentTimeMillis() - start;
+					Logger.fine("fb.adapter.mongo.stream.close", new DataMap("ms", duration));
+				}
+
+				public void streamError(FunctionErrorException error) { }
+			});
+			sendToStream(streamEndpoint, it, chunkSize, pp);
 			return null;			
 		} catch(Exception e) {
 			streamEndpoint.close();

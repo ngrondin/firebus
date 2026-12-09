@@ -12,7 +12,7 @@ import io.firebus.logging.Logger;
 
 public class StreamRequest
 {
-	protected static int perCandidateTimeout = 500; // Time to wait for a single provider to accept the stream before trying the next candidate
+	protected static int perCandidateTimeout = 500; // Time to wait for the first response (PROGRESS or STREAMACCEPT) from a single provider before trying the next candidate
 	protected NodeCore nodeCore;
 	protected String streamName;
 	protected Payload requestPayload;
@@ -66,7 +66,7 @@ public class StreamRequest
 					Message respMsg = nodeCore.getCorrelationManager().waitForResponse(correlation, wait);
 					if(respMsg != null)
 					{
-						while(System.currentTimeMillis() < expiry)
+						while(respMsg != null  &&  System.currentTimeMillis() < expiry)
 						{
 							if(respMsg.getType() == Message.MSGTYPE_STREAMERROR)
 							{
@@ -95,6 +95,15 @@ public class StreamRequest
 								streamEndpoint.activate();
 								functionInformation.wasSuccesful();
 								break;
+							}
+							else if(respMsg.getType() == Message.MSGTYPE_PROGRESS)
+							{
+								//The provider has the request and is working on it: stay with this candidate
+								//and wait for the stream accept for the rest of the overall budget, instead
+								//of giving up on the short per-candidate probe timeout.
+								if(Logger.isLevel(Level.FINER)) Logger.finer("fb.stream.request.progress", new DataMap("stream", streamName, "node", functionInformation.getNodeId(), "corr", reqMsg.getCorrelation()));
+								functionInformation.returnedProgress();
+								respMsg = nodeCore.getCorrelationManager().waitForResponse(correlation, (int)Math.max(0, expiry - System.currentTimeMillis()));
 							}
 
 							if(System.currentTimeMillis() > expiry)

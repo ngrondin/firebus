@@ -33,17 +33,19 @@ public class KeyLoop extends Statement {
 			Scope localScope = new Scope(scope);
 			SObject object = (SObject)o;
 			String[] keys = object.getMemberKeys();
-			int index = 0;
-			while(index < keys.length) {
-				for(Declare declare: declares.getDeclares())
-					localScope.declareValue(declare.getKey(), new SString(keys[index]));
-				SValue ret = unit.eval(localScope);
-				if(ret instanceof SReturn) {
-					return ret;
-				} else if(ret instanceof SBreak) {
-					return SNull.get();
-				}	
-				index++;
+			if(keys != null) {
+				int index = 0;
+				while(index < keys.length) {
+					for(Declare declare: declares.getDeclares())
+						localScope.declareValue(declare.getKey(), new SString(keys[index]));
+					SValue ret = unit.eval(localScope);
+					if(ret instanceof SReturn) {
+						return ret;
+					} else if(ret instanceof SBreak) {
+						return SNull.get();
+					}	
+					index++;
+				}				
 			}
 			return SNull.get();			
 		} else {

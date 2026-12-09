@@ -53,6 +53,11 @@ public class Firebus
 		nodeCore.setServiceThreadCount(min, max);
 	}
 	
+	public void setAdHocThreadCount(int min, int max)
+	{
+		nodeCore.setAdHocThreadCount(min, max);
+	}
+	
 	public void setMessagingThreadCount(int min, int max)
 	{
 		nodeCore.setMessageThreadCount(min, max);

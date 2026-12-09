@@ -1,14 +1,15 @@
 package io.firebus;
 
 import io.firebus.exceptions.FunctionErrorException;
-import io.firebus.exceptions.FunctionTimeoutException;
-import io.firebus.information.NodeInformation;
 import io.firebus.information.StreamInformation;
 import io.firebus.interfaces.StreamHandler;
 import io.firebus.interfaces.StreamProvider;
 
-//Verifies that a slow provider no longer consumes the whole request timeout,
-//allowing a healthy provider to be reached within the overall budget.
+//Verifies the progress handshake semantics for slow providers: a provider that acknowledges
+//the request within the per-candidate probe window (MSGTYPE_PROGRESS) but then accepts slowly
+//is considered alive and is waited on for the rest of the overall budget, instead of being
+//skipped in favour of a faster candidate. A candidate that does not respond at all within
+//the probe window is still skipped (see GhostCandidateTest for candidate selection).
 public class StreamRequestBudgetTest
 {
 	protected static final String NETWORK = "firebustest_budget";
@@ -16,32 +17,19 @@ public class StreamRequestBudgetTest
 	public static void main(String[] args) throws Exception
 	{
 		Firebus slowNode = new Firebus(0, NETWORK, "testpassword");
-		Firebus fastNode = new Firebus(0, NETWORK, "testpassword");
 		Firebus requestor = null;
 		try
 		{
 			slowNode.registerStreamProvider("db", new StreamProvider() {
 				public Payload acceptStream(Payload payload, StreamEndpoint streamEndpoint) throws FunctionErrorException {
-					try { Thread.sleep(8000); } catch(Exception e) {}
+					//Acknowledged immediately with progress, but the accept itself is slow
+					try { Thread.sleep(3000); } catch(Exception e) {}
 					streamEndpoint.setHandler(new StreamHandler() {
 						public void receiveStreamData(Payload p) { streamEndpoint.send(new Payload("slow:" + p.getString())); }
 						public void streamClosed() { }
 						public void streamError(FunctionErrorException error) { }
 					});
-					return new Payload();
-				}
-				public StreamInformation getStreamInformation() { return null; }
-				public int getStreamIdleTimeout() { return 10000; }
-			}, 60);
-
-			fastNode.registerStreamProvider("db", new StreamProvider() {
-				public Payload acceptStream(Payload payload, StreamEndpoint streamEndpoint) throws FunctionErrorException {
-					streamEndpoint.setHandler(new StreamHandler() {
-						public void receiveStreamData(Payload p) { streamEndpoint.send(new Payload("fast:" + p.getString())); }
-						public void streamClosed() { }
-						public void streamError(FunctionErrorException error) { }
-					});
-					return new Payload();
+					return new Payload("slow");
 				}
 				public StreamInformation getStreamInformation() { return null; }
 				public int getStreamIdleTimeout() { return 10000; }
@@ -49,26 +37,21 @@ public class StreamRequestBudgetTest
 
 			requestor = new Firebus(0, NETWORK, "testpassword");
 			requestor.addKnownNodeAddress("127.0.0.1", slowNode.nodeCore.getConnectionManager().getPort());
-			requestor.addKnownNodeAddress("127.0.0.1", fastNode.nodeCore.getConnectionManager().getPort());
-
-			//Pre-seed the directory so the slow node is the first candidate tried
-			NodeInformation slowNi = requestor.nodeCore.getDirectory().getOrCreateNodeInformation(slowNode.nodeCore.getNodeId());
-			slowNi.addAddress(new Address("127.0.0.1", slowNode.nodeCore.getConnectionManager().getPort()));
-			slowNi.addFunctionInformation("db", new StreamInformation(slowNi, "db"));
 
 			waitForConnection(requestor, slowNode.nodeCore.getNodeId());
-			waitForConnection(requestor, fastNode.nodeCore.getNodeId());
 
 			long start = System.currentTimeMillis();
 			StreamEndpoint endpoint = null;
 			try {
-				endpoint = requestor.requestStream("db", new Payload("hello"), 5000);
+				endpoint = requestor.requestStream("db", new Payload("hello"), 10000);
 			} catch(FunctionErrorException e) {
-				throw new AssertionError("Request should have succeeded via the fast provider but failed: " + e.getMessage());
+				throw new AssertionError("Request should have succeeded via the slow provider but failed: " + e.getMessage());
 			}
 			long dur = System.currentTimeMillis() - start;
 			check(endpoint != null, "Expected a stream endpoint");
-			check(dur < 4000, "Request took " + dur + "ms; the slow provider should have been skipped in favour of the fast one");
+			check(dur >= 2500, "Request came back in " + dur + "ms; the provider acknowledged with progress, so it should have been waited on rather than given up on");
+			check(dur < 10000, "Request took " + dur + "ms; it should have completed within the overall budget");
+			check("slow".equals(endpoint.getAcceptPayload().getString()), "Expected the slow provider to have handled the request");
 
 			endpoint.close();
 			System.out.println("StreamRequestBudgetTest OK (" + dur + "ms)");
@@ -77,7 +60,6 @@ public class StreamRequestBudgetTest
 		{
 			if(requestor != null) requestor.close();
 			slowNode.close();
-			fastNode.close();
 		}
 	}
 

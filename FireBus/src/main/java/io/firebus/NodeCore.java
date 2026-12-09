@@ -176,6 +176,11 @@ public class NodeCore
 		streamThreads.setThreadCount(min, max);
 	}
 	
+	public void setAdHocThreadCount(int min, int max)
+	{
+		adhocThreads.setThreadCount(min, max);
+	}
+	
 	public void setMessageThreadCount(int min, int max)
 	{
 		messageThreads.setThreadCount(min, max);

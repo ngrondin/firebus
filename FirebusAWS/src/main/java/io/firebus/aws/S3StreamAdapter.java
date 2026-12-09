@@ -3,8 +3,12 @@ package io.firebus.aws;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 import io.firebus.Payload;
 import io.firebus.StreamEndpoint;
@@ -20,6 +24,7 @@ import io.firebus.utils.StreamSender;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
@@ -37,6 +42,7 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 	protected String bucketName;
 	protected String folder;
 	protected S3Client s3Client;
+	protected ExecutorService streamAcceptExecutor;
 
 	public S3StreamAdapter(DataMap c) {
 		super(c);
@@ -47,9 +53,23 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 		String accessKey = config.getString("accesskey");
 		String secretKey = config.getString("secretkey");
 		s3Client = S3Client.builder()
-	            .region(region)
-	            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secretKey)))
-	            .build();
+            .region(region)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secretKey)))
+            .httpClient(ApacheHttpClient.builder()
+                .socketTimeout(Duration.ofSeconds(30))              
+                .connectionTimeout(Duration.ofSeconds(5))           
+                .connectionAcquisitionTimeout(Duration.ofSeconds(5)) 
+                .maxConnections(100)                                 
+                .build())
+            .build();
+		streamAcceptExecutor = Executors.newFixedThreadPool(8, new ThreadFactory() {
+			protected int count;
+			public Thread newThread(Runnable r) {
+				Thread t = new Thread(r, "fb-s3stream-" + count++);
+				t.setDaemon(true);
+				return t;
+			}
+		});
 	}
 
 	public Payload acceptStream(Payload payload, final StreamEndpoint streamEndpoint) throws FunctionErrorException {
@@ -61,15 +81,12 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 			final String filePath = (folder != null ? folder + "/" : "") + fileName;
 			
 			if(action.equals("get")) {
-				GetObjectRequest getObjectRequest = GetObjectRequest.builder().bucket(bucketName).key(filePath).build();
-				InputStream is = s3Client.getObject(getObjectRequest);
-				new StreamSender(is, streamEndpoint, new StreamSender.CompletionListener() {
-					public void completed(byte[] bytes) {
-
-					}
-
-					public void error(Throwable error) {
-						Logger.severe("fb.adapter.aws.s3.errorsending", new DataMap("file", fileName), error);
+				GetObjectRequest getObjectRequest = GetObjectRequest.builder().bucket(bucketName).key(filePath)
+					.overrideConfiguration(o -> o.apiCallTimeout(Duration.ofSeconds(15)))
+					.build();
+				streamAcceptExecutor.execute(new Runnable() {
+					public void run() {
+						openFileStream(getObjectRequest, fileName, streamEndpoint);
 					}
 				});
 				return null;
@@ -96,9 +113,46 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 			}
 		} catch(S3Exception e) {
 			throw new FunctionErrorException("Error calling S3 service", e, e.statusCode());
-		} catch(IOException e) {
-			throw new FunctionErrorException("Error streaming file", e);
 		} 
+	}
+
+	protected void openFileStream(GetObjectRequest getObjectRequest, String fileName, StreamEndpoint streamEndpoint) {
+		if(streamEndpoint.isClosed()) return; 
+		InputStream is = null;
+		try {
+			is = s3Client.getObject(getObjectRequest);
+			if(streamEndpoint.isClosed()) {
+				closeQuietly(is);
+				return;
+			}
+			new StreamSender(is, streamEndpoint, new StreamSender.CompletionListener() {
+				public void completed(byte[] bytes) {
+
+				}
+
+				public void error(Throwable error) {
+					Logger.severe("fb.adapter.aws.s3.errorsending", new DataMap("file", fileName), error);
+				}
+			});
+			is = null; //Ownership of the stream is transferred to the StreamSender
+		} catch(S3Exception e) {
+			closeQuietly(is);
+			streamEndpoint.error(new FunctionErrorException("Error calling S3 service", e, e.statusCode()));
+		} catch(IOException e) {
+			closeQuietly(is);
+			streamEndpoint.error(new FunctionErrorException("Error streaming file", e));
+		} catch(Exception e) {
+			closeQuietly(is);
+			streamEndpoint.error(new FunctionErrorException("Error streaming file", e));
+		}
+	}
+
+	protected void closeQuietly(InputStream is) {
+		if(is != null) {
+			try {
+				is.close();
+			} catch(Exception e) { }
+		}
 	}
 
 	public Payload service(Payload payload) throws FunctionErrorException {

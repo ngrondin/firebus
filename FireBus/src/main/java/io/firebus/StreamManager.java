@@ -65,6 +65,10 @@ public class StreamManager extends ExecutionManager {
 			long executionId = fe.getExecutionId();
 			if(executionId != -1) 
 			{
+				//Tell the requestor that this provider has the request and is working on it, so it
+				//keeps waiting on this candidate instead of giving up on the short per-candidate probe.
+				//Sequence map for this stream: 0 = PROGRESS, 1 = STREAMACCEPT/STREAMERROR, 2+ = STREAMDATA.
+				sendMessage(msg.getOriginatorId(), msg.getCorrelation(), 0, Message.MSGTYPE_PROGRESS, msg.getSubject(), new Payload());
 				nodeCore.getServiceThreads().enqueue(new Runnable() {
 					public void run() {
 						if(Logger.isLevel(Level.FINE)) Logger.fine("fb.stream.manager.requesting", new DataMap("stream", name, "corr", msg.getCorrelation()));
@@ -72,7 +76,9 @@ public class StreamManager extends ExecutionManager {
 						long idleTimeout = streamProvider.getStreamIdleTimeout();
 						CorrelationEntry corrEntry = nodeCore.getCorrelationManager().createEntry(idleTimeout);
 						int localCorrelationId = corrEntry.id;
-						StreamEndpoint streamEndpoint = new StreamEndpoint(nodeCore, name, localCorrelationId, msg.getCorrelation(), 1, msg.getOriginatorId());
+						//The requestor consumes sequence 0 (PROGRESS) and 1 (STREAMACCEPT) before the
+						//endpoint takes over, so the endpoint's first outbound message must start at 2.
+						StreamEndpoint streamEndpoint = new StreamEndpoint(nodeCore, name, localCorrelationId, msg.getCorrelation(), 2, msg.getOriginatorId());
 						streamEndpoint.setRequestPayload(inPayload);
 						try
 						{
@@ -84,12 +90,16 @@ public class StreamManager extends ExecutionManager {
 							acceptPayload.metadata.put("correlationid", String.valueOf(localCorrelationId));
 							acceptPayload.metadata.put("timeout", String.valueOf(idleTimeout));
 							nodeCore.getCorrelationManager().setListenerOnEntry(localCorrelationId, streamEndpoint, fe.getName(), nodeCore.getStreamThreads(), idleTimeout);
-							sendMessage(msg.getOriginatorId(), msg.getCorrelation(), 0, Message.MSGTYPE_STREAMACCEPT, msg.getSubject(), acceptPayload);
+							sendMessage(msg.getOriginatorId(), msg.getCorrelation(), 1, Message.MSGTYPE_STREAMACCEPT, msg.getSubject(), acceptPayload);
 							streamEndpoint.activate();
 						}
 						catch(Exception e)
 						{
-							sendError(e, msg.getOriginatorId(), msg.getCorrelation(), 0, Message.MSGTYPE_STREAMERROR,  msg.getSubject());
+							//The entry never gets a listener on this path, so without removing it here it
+							//would sit around until its idle timeout, and the accept failure would be silent.
+							nodeCore.getCorrelationManager().removeEntry(localCorrelationId);
+							Logger.severe("fb.stream.manager.acceptfailed", new DataMap("stream", name, "corr", msg.getCorrelation(), "localcorr", localCorrelationId), e);
+							sendError(e, msg.getOriginatorId(), msg.getCorrelation(), 1, Message.MSGTYPE_STREAMERROR,  msg.getSubject());
 						}
 
 						fe.releaseExecutionId(executionId);

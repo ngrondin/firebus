@@ -7,6 +7,9 @@ import io.firebus.interfaces.StreamProvider;
 
 //Verifies that when a provider is at its maximum concurrent executions,
 //the requestor reports "unavailable" instead of the misleading "could not be found".
+//Under the progress handshake, the request that got the slot is acknowledged and the
+//provider keeps working on it, so that request times out honestly once the overall
+//budget expires instead of being retried until the budget runs out.
 public class StreamUnavailableTest
 {
 	protected static final String NETWORK = "firebustest_unavailable";
@@ -68,11 +71,18 @@ public class StreamUnavailableTest
 
 			check(messages[0] != null && messages[1] != null, "Both requests should have failed, got: [" + messages[0] + "] [" + messages[1] + "]");
 			check(!"NO EXCEPTION".equals(messages[0]) && !"NO EXCEPTION".equals(messages[1]), "Expected both requests to fail: [" + messages[0] + "] [" + messages[1] + "]");
-			check(messages[0].contains("unavailable"), "Message should report unavailable, got: " + messages[0]);
-			check(messages[1].contains("unavailable"), "Message should report unavailable, got: " + messages[1]);
-			check(!messages[0].contains("could not be found"), "Message should not say 'could not be found': " + messages[0]);
+			//Which request reaches the provider first is a race, so the outcomes must be checked
+			//independently of which thread got which message
+			boolean firstUnavailable = messages[0].contains("unavailable");
+			boolean secondUnavailable = messages[1].contains("unavailable");
+			check(firstUnavailable || secondUnavailable, "The rejected request should report unavailable, got: [" + messages[0] + "] [" + messages[1] + "]");
+			String rejected = firstUnavailable ? messages[0] : messages[1];
+			String slotHolder = firstUnavailable ? messages[1] : messages[0];
+			check(!slotHolder.contains("unavailable"), "The request holding the slot should not report unavailable, got: " + slotHolder);
+			check(slotHolder.contains("timed out"), "The request holding the slot should have timed out after the provider acknowledged it with progress, got: " + slotHolder);
+			check(!messages[0].contains("could not be found") && !messages[1].contains("could not be found"), "Neither message should say 'could not be found': [" + messages[0] + "] [" + messages[1] + "]");
 
-			System.out.println("StreamUnavailableTest OK: [" + messages[0] + "]");
+			System.out.println("StreamUnavailableTest OK: rejected=[" + rejected + "] slotHolder=[" + slotHolder + "]");
 		}
 		finally
 		{
