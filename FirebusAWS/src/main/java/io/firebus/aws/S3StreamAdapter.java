@@ -112,6 +112,7 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 				throw new FunctionErrorException("No action provided");
 			}
 		} catch(S3Exception e) {
+			Logger.severe("fb.adapter.aws.s3.accept", e);
 			throw new FunctionErrorException("Error calling S3 service", e, e.statusCode());
 		} 
 	}
@@ -137,12 +138,15 @@ public class S3StreamAdapter extends Adapter implements StreamProvider, ServiceP
 			is = null; //Ownership of the stream is transferred to the StreamSender
 		} catch(S3Exception e) {
 			closeQuietly(is);
+			Logger.severe("fb.adapter.aws.s3.getstream", new DataMap("file", fileName, "status", e.statusCode()), e);
 			streamEndpoint.error(new FunctionErrorException("Error calling S3 service", e, e.statusCode()));
 		} catch(IOException e) {
 			closeQuietly(is);
+			Logger.severe("fb.adapter.aws.s3.getstream", new DataMap("file", fileName), e);
 			streamEndpoint.error(new FunctionErrorException("Error streaming file", e));
 		} catch(Exception e) {
 			closeQuietly(is);
+			Logger.severe("fb.adapter.aws.s3.getstream", new DataMap("file", fileName), e);
 			streamEndpoint.error(new FunctionErrorException("Error streaming file", e));
 		}
 	}

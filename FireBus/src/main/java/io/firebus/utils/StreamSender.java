@@ -93,13 +93,17 @@ public class StreamSender implements StreamHandler {
 				fail(payload.metadata.get("error"));
 			}
 		} catch(Exception e) {
-			e.printStackTrace();
+			fail("Error sending stream data: " + (e.getMessage() != null ? e.getMessage() : e.toString()), e);
 		}
 	}
 	
 	public void streamClosed() {
-		if(completed == false)
-			fail("Stream Sender Connection closed before completion");
+		if(completed == false) {
+			if(error == null)
+				fail("Stream Sender Connection closed before completion");
+			else
+				close();
+		}
 	}
 	
 	public void streamError(FunctionErrorException error) {
@@ -108,8 +112,18 @@ public class StreamSender implements StreamHandler {
 	}
 	
 	protected void fail(String message) {
+		fail(message, null);
+	}
+	
+	protected void fail(String message, Throwable cause) {
+		if(error != null) { //Already failed: keep the first recorded cause
+			close();
+			return;
+		}
+		FunctionErrorException err = new FunctionErrorException(message, cause);
+		processError(err); //Record before notifying the peer, so the close callback triggered by the notification can't overwrite it
 		streamEndpoint.setHandler(null);
-		processError(new FunctionErrorException(message));
+		streamEndpoint.error(err); //Tell the peer the real cause, instead of letting it discover a bare close
 		close();
 	}
 	

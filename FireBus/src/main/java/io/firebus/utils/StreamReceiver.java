@@ -104,7 +104,7 @@ public class StreamReceiver implements StreamHandler {
 	}
 
 	public void streamClosed() {
-		if(complete == false)
+		if(complete == false && error == null)
 			fail("Stream Receiver connection closed before completion");	
 		else
 			close();
@@ -116,9 +116,13 @@ public class StreamReceiver implements StreamHandler {
 	}
 	
 	protected void fail(String message) {
+		if(error != null) { //Already failed: keep the first recorded cause
+			close();
+			return;
+		}
 		FunctionErrorException err = new FunctionErrorException(message);
+		processError(err); //Record before notifying the peer, so the close callback triggered by the notification can't overwrite it
 		streamEndpoint.error(err);
-		processError(err);
 		close();
 	}
 	
