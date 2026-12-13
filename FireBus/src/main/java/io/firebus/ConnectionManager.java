@@ -176,7 +176,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 						{
 							c.close();						
 						} 
-						else if(remoteId != 0)
+						else if(remoteId != 0 && !c.isClosing())
 						{
 							Connection best = bestByNode.get(remoteId);
 							if(best == null)
@@ -240,14 +240,6 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	public synchronized void connectionCreated(Connection c)
 	{
 		nodeCore.getDirectory().processDiscoveredNode(c.getRemoteNodeId(),  c.getRemoteAddress());
-		Address a = c.getRemoteAddress();
-		if(a != null) {
-			for(KnownAddressInformation kai: knownAddresses) {
-				if(kai.getAddress().equals(a)) {
-					kai.connectionSucceeded();
-				}
-			}			
-		}
 	}
 	
 	public synchronized void connectionFailed(Connection c)
@@ -333,6 +325,14 @@ public class ConnectionManager extends Thread implements ConnectionListener
 			else
 			{
 				getNodeAttempt(remoteId).connectionSucceeded();
+				Address a = c.getRemoteAddress();
+				if(a != null) {
+					for(KnownAddressInformation kai: knownAddresses) {
+						if(kai.getAddress().equals(a)) {
+							kai.connectionSucceeded();
+						}
+					}
+				}
 			}
 		}
 	}
