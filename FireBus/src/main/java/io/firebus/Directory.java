@@ -82,10 +82,11 @@ public class Directory
 			if(nodeByAddress != null)
 				deleteNode(nodeByAddress);
 			ni = new NodeInformation(nodeId);
-			ni.addAddress(address);
+			if(address != null)
+				ni.addAddress(address);
 			nodes.add(ni);
 		}
-		else if(!ni.containsAddress(address))
+		else if(address != null && !ni.containsAddress(address))
 		{
 			Logger.info("fb.directory.addressdiscovered", new DataMap("node",nodeId, "address", address));
 			ni.addAddress(address);

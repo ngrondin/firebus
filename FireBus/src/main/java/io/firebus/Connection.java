@@ -32,8 +32,8 @@ public class Connection extends Thread
 	public static int STATE_CLOSING = 5;
 	public static int STATE_DEAD = 6;
 
-	public static long SILENCE_LIMIT = 60000; // An active connection that carried traffic but is silent in both directions longer than this is presumed half-open
-	public static long NEVER_USED_LIMIT = 60000; // An active connection that never carried traffic in either direction is retired after this long, so one-sided dead connections are cleaned up instead of winning every dedup tie forever
+	public static long SILENCE_LIMIT = 300000; // An active connection that carried traffic but is silent in both directions longer than this is presumed half-open
+	public static long NEVER_USED_LIMIT = 300000; // An active connection that never carried traffic in either direction is retired after this long, so one-sided dead connections are cleaned up instead of winning every dedup tie forever
 	public static final int READ_TIMEOUT = 1000; // A blocked socket read waits at most this long before waking to re-check the connection state, so a connection closed elsewhere always removes itself instead of parking its thread forever
 	public static final int CONNECT_TIMEOUT = 10000; // An outbound TCP connect may take at most this long before the attempt fails, so a black-holed peer does not park a thread for the OS default (~2 min)
 
@@ -241,11 +241,7 @@ public class Connection extends Thread
 			if(socket != null)
 			{
 				socket.setTcpNoDelay(true);
-				try {
-					socket.setSoTimeout(READ_TIMEOUT);
-				} catch(IOException e) {
-					Logger.warning("fb.connection.readtimeout", new DataMap("conn", id, "message", e.getMessage()));
-				}
+				socket.setSoTimeout(READ_TIMEOUT);
 				is = socket.getInputStream();
 				os = socket.getOutputStream();
 				

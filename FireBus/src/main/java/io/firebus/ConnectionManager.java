@@ -135,7 +135,8 @@ public class ConnectionManager extends Thread implements ConnectionListener
 		{
 			try 
 			{
-				Logger.finest("fb.connections.maintaining");		
+				Logger.finest("fb.connections.maintaining");	
+				//Connecting to known addresses (or cleaning them up)
 				for(int i = 0; i < knownAddresses.size(); i++)
 				{
 					KnownAddressInformation kai = knownAddresses.get(i);
@@ -145,13 +146,10 @@ public class ConnectionManager extends Thread implements ConnectionListener
 						knownAddresses.remove(i);
 						i--;
 					}
-					else
+					else if(!hasConnectionForAddress(kai.getAddress()) && kai.isDueToTry())
 					{
-						if(!hasConnectionForAddress(kai.getAddress()) && kai.isDueToTry())
-						{
-							createConnection(kai.getAddress());
-						}						
-					}
+						createConnection(kai.getAddress());
+					}						
 				}
 				
 				// Connecting to known nodes if required
@@ -167,25 +165,26 @@ public class ConnectionManager extends Thread implements ConnectionListener
 				}					
 
 				synchronized(this) {
-					//Close Unhealthy and/or Duplicate Connections
-					HashMap<Integer, Connection> bestByNode = new HashMap<Integer, Connection>();
+					//Close Unhealthy connections and find unique best connection per node
+					//HashMap<Integer, Connection> bestByNode = new HashMap<Integer, Connection>();
 					for(Connection c: connections) 
 					{
-						int remoteId = c.getRemoteNodeId();
+						//int remoteId = c.getRemoteNodeId();
 						if(!c.isHealthy() && !c.isClosing()) 
 						{
 							c.close();						
 						} 
-						else if(remoteId != 0 && !c.isClosing())
+						/*else if(remoteId != 0 && !c.isClosing())
 						{
 							Connection best = bestByNode.get(remoteId);
 							if(best == null)
 								bestByNode.put(remoteId, c);
 							else if(c.getSentCount() + c.getRecvCount() > best.getSentCount() + best.getRecvCount())
 								bestByNode.put(remoteId, c);							
-						}
+						}*/
 					}
-					for(Connection c: connections) 
+					//Close non-best duplicates for each node
+					/*for(Connection c: connections) 
 					{
 						int remoteId = c.getRemoteNodeId();
 						if(remoteId != 0 && bestByNode.get(remoteId) != c && !c.isClosing() && !c.isDead()) 
@@ -193,7 +192,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 							Logger.info("fb.connections.dedup", new DataMap("conn", c.getId(), "node", remoteId));
 							c.close();
 						}
-					}
+					}*/
 				}
 
 				//Prune node directory
