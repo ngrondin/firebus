@@ -25,7 +25,7 @@ public class PoolStatisticsTest
 			checkHasPool(stats, "pool.Stream");
 			checkHasPool(stats, "pool.Service");
 			checkHasPool(stats, "pool.Mesg");
-			checkHasPool(stats, "pool.adhoc");
+			checkHasPool(stats, "pool.Adhoc");
 
 			//The cleanup pool (correlation expiry handling) must appear too: it is the pool
 			//that keeps stream cleanup possible when the stream pool is exhausted.
@@ -44,7 +44,7 @@ public class PoolStatisticsTest
 			}
 			Thread.sleep(1500); // let the pool's threads pick up what they can; the rest queue
 
-			Statistics adhoc = find(fb.getStatistics(), "pool.adhoc");
+			Statistics adhoc = find(fb.getStatistics(), "pool.Adhoc");
 			check(adhoc != null, "pool.adhoc missing from the second report");
 			check(adhoc.lastPeriodCount >= 5, "Expected the queued adhoc backlog to show up as depth, got " + adhoc.lastPeriodCount);
 			check(adhoc.maxCount >= adhoc.lastPeriodCount, "Peak depth (" + adhoc.maxCount + ") should be at least the current depth (" + adhoc.lastPeriodCount + ")");
