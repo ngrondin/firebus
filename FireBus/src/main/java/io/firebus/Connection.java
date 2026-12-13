@@ -31,6 +31,7 @@ public class Connection extends Thread
 	public static int STATE_DEAD = 6;
 
 	public static long SILENCE_LIMIT = 60000; // An active connection that carried traffic but is silent in both directions longer than this is presumed half-open
+	public static long NEVER_USED_LIMIT = 60000; // An active connection that never carried traffic in either direction is retired after this long, so one-sided dead connections are cleaned up instead of winning every dedup tie forever
 
 	public static AtomicInteger nextId = new AtomicInteger();
 	
@@ -47,6 +48,7 @@ public class Connection extends Thread
 	protected int localPort;
 	protected int remoteNodeId;
 	protected Address remoteAddress;
+	protected boolean established;
 	protected IvParameterSpec IV;
 	protected Cipher encryptionCipher;
 	protected Cipher decryptionCipher;
@@ -89,6 +91,7 @@ public class Connection extends Thread
 	private void constructorSetup() 
 	{
 		state = STATE_NEW;
+		established = false;
 		id = nextId.incrementAndGet();
 		queue = new Queue<Message>(100);
 		sentCount = 0;
@@ -144,12 +147,13 @@ public class Connection extends Thread
 	
 	public boolean isHealthy()
 	{
-		if(state == STATE_FAILED || state == STATE_CLOSING || state == STATE_DEAD) return false;
-		long now = System.currentTimeMillis();
+	    long now = System.currentTimeMillis();
 		long mark = now - 10000;
+		if(state == STATE_FAILED || state == STATE_CLOSING || state == STATE_DEAD) return false;
 		if(state == STATE_ACTIVE && queue.getDepth() > 2 && sentLast < mark) return false;
 		if((state == STATE_INITIALIZING || state == STATE_NEW) && initTime < mark) return false;
 		if(state == STATE_ACTIVE && (sentLast > initTime || recvLast > initTime) && sentLast < now - SILENCE_LIMIT && recvLast < now - SILENCE_LIMIT) return false;
+		if(state == STATE_ACTIVE && sentLast == 0 && recvLast == 0 && initTime < now - NEVER_USED_LIMIT) return false;
 		return true;
 	}
 	
@@ -171,6 +175,21 @@ public class Connection extends Thread
 	public boolean isDead() 
 	{
 		return state == STATE_DEAD;
+	}
+	
+	public boolean isFailed()
+	{
+		return state == STATE_FAILED;
+	}
+	
+	public boolean isEstablished()
+	{
+		return established;
+	}
+	
+	public long getInitTime()
+	{
+		return initTime;
 	}
 	
 	public void run()
@@ -269,6 +288,7 @@ public class Connection extends Thread
 						}
 						if(remoteNodeId != localNodeId) {
 							Logger.info("fb.connection.established", new DataMap("conn", id, "node", remoteNodeId, "address", remoteAddress != null ? remoteAddress.toString() : null));
+							established = true;
 							state = STATE_INITIALIZED;						
 						} else {
 							Logger.warning("fb.connection.withself", new DataMap("conn", id, "address", remoteAddress != null ? remoteAddress.toString() : null));

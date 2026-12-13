@@ -14,6 +14,7 @@ import javax.crypto.SecretKey;
 import io.firebus.data.DataList;
 import io.firebus.data.DataMap;
 import io.firebus.information.KnownAddressInformation;
+import io.firebus.information.NodeAttemptInformation;
 import io.firebus.information.NodeInformation;
 import io.firebus.interfaces.ConnectionListener;
 import io.firebus.logging.Logger;
@@ -34,6 +35,8 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	protected Random rnd;
 	protected long lastPruneCheck;
 	protected long staleNodeLimit = 300000; // Nodes with no address and no connection are pruned after being unseen for this long
+	public static final long IMMEDIATE_DEATH_LIMIT = 5000; // Connections established and then dropped within this window count as failed attempts, so unreachable nodes are backed off instead of retried in a tight loop
+	protected HashMap<Integer, NodeAttemptInformation> nodeAttempts;
 
 	
 	public ConnectionManager(NodeCore nc, int nid, String n, SecretKey k) throws IOException
@@ -50,6 +53,7 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	{
 		connections = new ArrayList<Connection>();
 		knownAddresses = new ArrayList<KnownAddressInformation>();
+		nodeAttempts = new HashMap<Integer, NodeAttemptInformation>();
 		nodeCore = nc;
 		nodeId = nid;
 		networkName = n;
@@ -111,6 +115,17 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	{
 		return new ArrayList<Connection>(connections);
 	}
+
+	protected synchronized NodeAttemptInformation getNodeAttempt(int nodeId)
+	{
+		NodeAttemptInformation attempt = nodeAttempts.get(nodeId);
+		if(attempt == null)
+		{
+			attempt = new NodeAttemptInformation(nodeId);
+			nodeAttempts.put(nodeId, attempt);
+		}
+		return attempt;
+	}
 	
 	/******* Management Loop ************/
 	
@@ -139,33 +154,62 @@ public class ConnectionManager extends Thread implements ConnectionListener
 					}
 				}
 				
+				// Connecting to known nodes if required
 				int connectedNodeCount = getConnectedNodeCount();
 				for(NodeInformation ni: nodeCore.getDirectory().getNodes())
 				{
-					if(connectedNodeCount >= minimumConnectedNodeCount)
-						break;
-					if(ni.getNodeId() != nodeId  &&  ni.getAddressCount() > 0 && !hasConnectionForNode(ni.getNodeId()))
+					if(connectedNodeCount < minimumConnectedNodeCount && ni.getNodeId() != nodeId  &&  ni.getAddressCount() > 0 && !hasConnectionForNode(ni.getNodeId()) && getNodeAttempt(ni.getNodeId()).isDueToTry())
 					{
 						Logger.finest("fb.connections.creating.minimum");
 						createConnection(ni.getAddress(0));
 						connectedNodeCount++;
 					}
-				}
+				}					
 
 				synchronized(this) {
-					closeDuplicateConnections();
-					for(Connection c : connections) {
-						if(!c.isHealthy() && !c.isClosing()) {
+					//Close Unhealthy and/or Duplicate Connections
+					HashMap<Integer, Connection> bestByNode = new HashMap<Integer, Connection>();
+					for(Connection c: connections) 
+					{
+						int remoteId = c.getRemoteNodeId();
+						if(!c.isHealthy() && !c.isClosing()) 
+						{
 							c.close();						
+						} 
+						else if(remoteId != 0)
+						{
+							Connection best = bestByNode.get(remoteId);
+							if(best == null)
+								bestByNode.put(remoteId, c);
+							else if(c.getSentCount() + c.getRecvCount() > best.getSentCount() + best.getRecvCount())
+								bestByNode.put(remoteId, c);							
+						}
+					}
+					for(Connection c: connections) 
+					{
+						int remoteId = c.getRemoteNodeId();
+						if(remoteId != 0 && bestByNode.get(remoteId) != c && !c.isClosing() && !c.isDead()) 
+						{
+							Logger.info("fb.connections.dedup", new DataMap("conn", c.getId(), "node", remoteId));
+							c.close();
 						}
 					}
 				}
 
+				//Prune node directory
 				long now = System.currentTimeMillis();
 				if(now - lastPruneCheck > 30000)
 				{
 					lastPruneCheck = now;
-					pruneStaleNodes();
+					List<NodeInformation> nodes = nodeCore.getDirectory().getNodes();
+					for(NodeInformation ni: nodes)
+					{
+						if(ni.getNodeId() != nodeId && ni.getAddressCount() == 0 && !hasConnectionForNode(ni.getNodeId()) && now - ni.getLastSeen() > staleNodeLimit)
+						{
+							Logger.info("fb.directory.prune", new DataMap("node", ni.getNodeId(), "functions", ni.getFunctionCount(), "age", now - ni.getCreated()));
+							nodeCore.getDirectory().deleteNode(ni);
+						}
+					}					
 				}
 
 				sleep(500);
@@ -225,6 +269,28 @@ public class ConnectionManager extends Thread implements ConnectionListener
 				}
 			}
 		}
+		markNodeAttemptFailed(c);
+	}
+
+	protected void markNodeAttemptFailed(Connection c)
+	{
+		int remoteId = c.getRemoteNodeId();
+		if(remoteId == 0)
+		{
+			Address a = c.getRemoteAddress();
+			if(a != null)
+			{
+				NodeInformation ni = nodeCore.getDirectory().getNodeByAddress(a);
+				if(ni != null)
+					remoteId = ni.getNodeId();
+			}
+		}
+		if(remoteId != 0 && remoteId != nodeId)
+		{
+			NodeAttemptInformation attempt = getNodeAttempt(remoteId);
+			attempt.connectionFailed();
+			Logger.info("fb.connections.nodefailed", new DataMap("node", remoteId, "tries", attempt.tries(), "givenup", attempt.isGivenUp()));
+		}
 	}
 	
 	public void messageReceived(Message m, Connection c)
@@ -238,6 +304,11 @@ public class ConnectionManager extends Thread implements ConnectionListener
 				NodeInformation originatorNode = nodeCore.getDirectory().getOrCreateNodeInformation(originatorId);
 				originatorNode.addRepeater(connectedId);
 			}
+			else if(connectedId != 0)
+			{
+				//The node itself is talking to us, so it is reachable - clear any backoff state
+				getNodeAttempt(connectedId).connectionSucceeded();
+			}
 			nodeCore.enqueue(m);
 		}
 		else
@@ -250,6 +321,20 @@ public class ConnectionManager extends Thread implements ConnectionListener
 	{
 		//Logger.info("fb.connections.closed", new DataMap("conn", c.getId()));
 		connections.remove(c);
+		int remoteId = c.getRemoteNodeId();
+		if(remoteId != 0 && remoteId != nodeId && c.isEstablished())
+		{
+			if(c.isFailed() && System.currentTimeMillis() - c.getInitTime() < IMMEDIATE_DEATH_LIMIT)
+			{
+				//The connection was established but the remote dropped it almost immediately,
+				//treat it as a failed attempt so retries back off instead of spinning
+				connectionFailed(c);
+			}
+			else
+			{
+				getNodeAttempt(remoteId).connectionSucceeded();
+			}
+		}
 	}
 	
 	
@@ -292,10 +377,12 @@ public class ConnectionManager extends Thread implements ConnectionListener
 		
 		NodeInformation ni = nodeCore.getDirectory().getNodeById(nodeId);
 		if(ni == null) return null;
-		
-		for(int i = 0; i < ni.getAddressCount() && connection == null; i++) {
-			Logger.info("fb.connections.creating.directmessage");
-			connection = createConnection(ni.getAddress(i));
+
+		if(getNodeAttempt(nodeId).isDueToTry()) {
+			for(int i = 0; i < ni.getAddressCount() && connection == null; i++) {
+				Logger.info("fb.connections.creating.directmessage");
+				connection = createConnection(ni.getAddress(i));
+			}
 		}
 		if(connection != null) return connection;
 		
@@ -350,45 +437,6 @@ public class ConnectionManager extends Thread implements ConnectionListener
 					c.sendMessage(msg);
 					sentToNodeIds.add(remoteNodeId);
 				}				
-			}
-		}
-	}
-
-	protected void closeDuplicateConnections()
-	{
-		HashMap<Integer, Connection> bestByNode = new HashMap<Integer, Connection>();
-		for(Connection c: connections) {
-			int remoteId = c.getRemoteNodeId();
-			if(remoteId == 0)
-				continue;
-			Connection best = bestByNode.get(remoteId);
-			if(best == null)
-				bestByNode.put(remoteId, c);
-			else if(c.getSentCount() + c.getRecvCount() > best.getSentCount() + best.getRecvCount())
-				bestByNode.put(remoteId, c);
-		}
-		for(Connection c: connections) {
-			int remoteId = c.getRemoteNodeId();
-			if(remoteId != 0 && bestByNode.get(remoteId) != c && !c.isClosing() && !c.isDead()) {
-				Logger.info("fb.connections.dedup", new DataMap("conn", c.getId(), "node", remoteId));
-				c.close();
-			}
-		}
-	}
-
-	protected void pruneStaleNodes()
-	{
-		List<NodeInformation> nodes = nodeCore.getDirectory().getNodes();
-		long now = System.currentTimeMillis();
-		for(NodeInformation ni: nodes)
-		{
-			if(ni.getNodeId() != nodeId
-					&& ni.getAddressCount() == 0
-					&& !hasConnectionForNode(ni.getNodeId())
-					&& now - ni.getLastSeen() > staleNodeLimit)
-			{
-				Logger.info("fb.directory.prune", new DataMap("node", ni.getNodeId(), "functions", ni.getFunctionCount(), "age", now - ni.getCreated()));
-				nodeCore.getDirectory().deleteNode(ni);
 			}
 		}
 	}
@@ -447,6 +495,11 @@ public class ConnectionManager extends Thread implements ConnectionListener
 			kaList.add(ka.toString());
 		}
 		status.put("knownAddress", kaList);
+		DataMap attemptMap = new DataMap();
+		for(NodeAttemptInformation attempt: nodeAttempts.values()) {
+			attemptMap.put(String.valueOf(attempt.getNodeId()), attempt.toString());
+		}
+		status.put("nodeAttempts", attemptMap);
 		return status;
 	}
 
