@@ -84,6 +84,7 @@ public class OutputStream extends java.io.OutputStream implements StreamHandler{
 	}
 	private void fail(String msg) {
 		error = msg;
+		waiting = false;
 		notif("from fail");
 	}
 	
@@ -117,7 +118,7 @@ public class OutputStream extends java.io.OutputStream implements StreamHandler{
 		return completionBytes;
 	}
 	
-	private void waitForSending(String msg) {
+	private void waitForSending(String msg) throws IOException {
 		if(waiting) {
 			try {
 				synchronized(this) {
@@ -126,6 +127,7 @@ public class OutputStream extends java.io.OutputStream implements StreamHandler{
 				}
 			} catch(Exception e) {}			
 		}
+		if(error != null) throw new IOException(error);
 	}
 	
 	private void notif(String msg) {

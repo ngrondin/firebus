@@ -72,6 +72,10 @@ public class CorrelationEntry {
 		return message;
 	}
 
+	public synchronized void keepAlive() {
+		expiry = System.currentTimeMillis() + timeout;
+	}
+
 	public synchronized void push(Message msg) {
 		int seq = msg.getCorrelationSequence();
 		if(Logger.isLevel(Level.FINER)) Logger.finer("fb.correntry.received", new DataMap("id", id, "seq", seq));

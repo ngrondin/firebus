@@ -150,6 +150,13 @@ public class StreamEndpoint implements CorrelationListener {
 			_notifyStreamClosed();
 	}
 	
+	/** Restarts this end's idle timeout, for a handler that is busy for a while without receiving anything. */
+	public void keepAlive() {
+		CorrelationEntry entry = nodeCore.getCorrelationManager().getEntry(localCorrelationId);
+		if(entry != null)
+			entry.keepAlive();
+	}
+	
 	public void correlatedResponseReceived(Message outMsg, Message inMsg) {
 		StreamHandler sh;
 		synchronized(this) {

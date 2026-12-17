@@ -1,17 +1,30 @@
 package io.firebus.utils;
 
 import java.io.OutputStream;
+import java.util.Timer;
+import java.util.TimerTask;
 
 import io.firebus.Payload;
 import io.firebus.StreamEndpoint;
 import io.firebus.exceptions.FunctionErrorException;
 import io.firebus.interfaces.StreamHandler;
 
+/**
+ * Receives a stream into an output stream or a chunk listener.
+ * - "chunk": written, then "next" is asked for
+ * - "complete": the completion listener runs on its own thread, not on the stream thread: it can take long
+ *   (e.g. storing a big received file elsewhere) and stream threads are interrupted after the firebus timeout.
+ *   While it runs, a "wait" control (with "progress" when the listener knows it) goes to the peer every few seconds, so neither side's idle timeout closes the stream.
+ */
 public class StreamReceiver implements StreamHandler {
+	protected static final long KEEPALIVE_MS = 2000;
+	protected static final Timer keepAliveTimer = new Timer("fbStreamKeepAlive", true);
 
 	public interface CompletionListener {
 		public byte[] completed() throws Exception;
 		public void error(Throwable error);
+		/** How far completed() has got, 0-100, sent with each "wait"; -1 = not known */
+		public default int progress() { return -1; }
 	}
 	
 	public interface ChunkListener {
@@ -92,14 +105,10 @@ public class StreamReceiver implements StreamHandler {
 					fail("Missing sequence number");
 				}
 			} else if(ctl.equals("complete")) {
-				byte[] completionbytes = complete();
-				Payload resp = new Payload(completionbytes);
-				resp.metadata.put("ctl", "complete");
-				streamEndpoint.send(resp);
-				complete = true;
+				completeInBackground();
 			}
 		} catch(Exception e) {
-			fail(e.getMessage());
+			fail(e.getMessage() != null ? e.getMessage() : e.toString(), e);
 		}		
 	}
 
@@ -116,11 +125,15 @@ public class StreamReceiver implements StreamHandler {
 	}
 	
 	protected void fail(String message) {
+		fail(message, null);
+	}
+	
+	protected void fail(String message, Throwable cause) {
 		if(error != null) { //Already failed: keep the first recorded cause
 			close();
 			return;
 		}
-		FunctionErrorException err = new FunctionErrorException(message);
+		FunctionErrorException err = new FunctionErrorException(message, cause);
 		processError(err); //Record before notifying the peer, so the close callback triggered by the notification can't overwrite it
 		streamEndpoint.error(err);
 		close();
@@ -132,6 +145,38 @@ public class StreamReceiver implements StreamHandler {
 			compListener.error(error);
 		else if(chunkListener != null)
 			chunkListener.error(error);
+	}
+	
+	protected void completeInBackground() {
+		TimerTask keepAlive = new TimerTask() {
+			public void run() {
+				Payload wait = new Payload();
+				wait.metadata.put("ctl", "wait");
+				int progress = compListener != null ? compListener.progress() : -1;
+				if(progress > -1)
+					wait.metadata.put("progress", String.valueOf(progress));
+				streamEndpoint.send(wait);
+				streamEndpoint.keepAlive();
+			}
+		};
+		keepAliveTimer.schedule(keepAlive, KEEPALIVE_MS, KEEPALIVE_MS);
+		Thread worker = new Thread(new Runnable() {
+			public void run() {
+				try {
+					byte[] completionbytes = complete();
+					keepAlive.cancel();
+					Payload resp = new Payload(completionbytes);
+					resp.metadata.put("ctl", "complete");
+					complete = true;
+					streamEndpoint.send(resp);
+				} catch(Exception e) {
+					keepAlive.cancel();
+					fail(e.getMessage() != null ? e.getMessage() : e.toString(), e);
+				}
+			}
+		}, "fbStreamComplete");
+		worker.setDaemon(true);
+		worker.start();
 	}
 	
 	protected byte[] complete() throws Exception {
